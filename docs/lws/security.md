@@ -16,10 +16,10 @@ hardcoded URI:
 ```
 GET  {storage}/private                    -> 401
      Link: <{storage}/>; rel="https://www.w3.org/ns/lws#storage"
-     WWW-Authenticate: Bearer resource_metadata=
+     WWW-Authenticate: Bearer realm="https://halcyon.example/W3Clws",
+                resource_metadata=
                 "https://halcyon.example/.well-known/oauth-protected-resource/W3Clws/private",
-                as_uri="https://halcyon.example", realm="https://halcyon.example/W3Clws"
-                                          (as_uri, realm: legacy, while :LWSLegacyChallenge is on)
+                as_uri="https://halcyon.example"   (as_uri: legacy, while :LWSLegacyChallenge is on)
 
 GET  https://halcyon.example/.well-known/oauth-protected-resource/W3Clws/private   (RFC 9728)
      -> { "resource": "https://halcyon.example/W3Clws/private",
@@ -35,10 +35,11 @@ GET  https://halcyon.example/.well-known/lws-configuration     (RFC 8414; the pa
 
 POST https://halcyon.example/lws-as/token                       (RFC 8693 token exchange)
      grant_type=urn:ietf:params:oauth:grant-type:token-exchange
-     &resource=https://halcyon.example/W3Clws/         <- the 401's lws#storage Link
+     &resource=https://halcyon.example/W3Clws/private  <- the URI the 401 answered (RFC 8707)
      &subject_token_type=urn:ietf:params:oauth:token-type:id_token
      &subject_token=<the ID Token>
      -> { "access_token": "<at+jwt>", "token_type": "Bearer", "expires_in": 300 }
+        aud: "https://halcyon.example/W3Clws"           <- the challenge's realm, which the client checks
 
 GET  {storage}/private   Authorization: Bearer <at+jwt>         -> 200
 ```
@@ -49,11 +50,17 @@ client finds the authorization server: RFC 9728 protected resource metadata, ser
 is never read, so a stale token cannot stand between a client and the document that says where to get
 a new one — and it consults no store, so it says the same thing of an existing, an absent and a private
 resource: no existence oracle. lws10-oauth asks the *client* to validate what it discovers (the metadata
-URL on the requested URL's scheme and authority, `resource` identical to the requested URL, the
-storage's `StorageRoot` on the same scheme and authority); this server meets all three by construction,
-since all three are derived from the same `:ProxyHostName`. No client in this repository performs
-discovery: `client/LwsClient` attaches the token it already holds to same-origin requests and never
-reads a challenge.
+URL on the requested URL's scheme and authority, `resource` identical to the requested URL) and, since
+w3c/lws-protocol#325 (15 December 2026), that the issued token's `aud` includes the challenge's `realm`;
+this server meets them by construction, since all are derived from the same `:ProxyHostName`. No client
+in this repository performs discovery: `client/LwsClient` attaches the token it already holds to
+same-origin requests and never reads a challenge.
+
+**The realm** (#325). Every challenge names the protection space of the requested resource: its
+storage, by its base URI. That replaced the storage `Link` as the token's audience: a client names the
+URI that produced the `401` as the token request's `resource`, the authorization server maps it to its
+realm, and a client checks that the token's `aud` includes the realm it was told. Together the two checks
+stop a malicious server relaying a challenge to get a token for another resource server.
 
 **What the exchange is for.** Presenting a credential straight to a storage authenticates the agent,
 but it hands the credential the storage's authority: one with no audience restriction, replayed at a
@@ -62,9 +69,11 @@ names exactly one storage in `aud` and lives 300 seconds (`:LWSAccessTokenLifeti
 RECOMMENDED ceiling), and never outlives the credential it came from — so a captured one is worth
 little, and worth nothing anywhere else.
 
-**Issuing** (`com.ebremer.lws.oauth`). `resource` is REQUIRED and must name a storage of this instance;
-an unknown one is `invalid_target`, which is what stops the endpoint minting tokens for somebody else's
-storage. Delegation (`actor_token`) is refused rather than ignored. The credential is validated in full
+**Issuing** (`com.ebremer.lws.oauth`). `resource` is REQUIRED and must be a URI within a storage of this
+instance (its realm being the storage's base URI; the longest matching base wins); one outside every
+realm — or with a fragment, dot segments, or a mere string prefix of a base — is `invalid_target`,
+which is what stops the endpoint minting tokens for somebody else's storage. `aud` is the realm (and, for
+a client of the drafts before #325 that sent the storage URI with its slash, that too). Delegation (`actor_token`) is refused rather than ignored. The credential is validated in full
 by an authentication suite before anything is issued, and the token carries every claim lws10-oauth makes
 REQUIRED: `iss`, `sub` (a URI), `client_id` (a URI, from the credential's `azp`), `aud`, `exp`, `iat`,
 `jti`. It is signed `ES256` with a persisted P-256 key whose `kid` is its RFC 7638 thumbprint, published
@@ -115,11 +124,11 @@ that require a mode the public agent lacks then fail.
    check a token minted for any audience in the realm would be accepted.
 4. **Expiry** and the usual JWT temporal claims.
 
-A malformed or invalid token is `401` with a `WWW-Authenticate: Bearer resource_metadata="<metadata
-URL>"` challenge, followed by the legacy `as_uri="<issuer>", realm="<storage>"` while
+A malformed or invalid token is `401` with a `WWW-Authenticate: Bearer realm="<storage>",
+resource_metadata="<metadata URL>"` challenge, followed by the legacy `as_uri="<issuer>"` while
 `:LWSLegacyChallenge` is on (an `error=` code is added only when credentials were actually presented, per
-RFC 6750). The `401` also carries the `lws#storage` `Link`, which lws10-oauth makes a MUST: it is the
-storage a client names as the token request's `resource`.
+RFC 6750). The `401` also carries the `lws#storage` `Link`, lws10-core's discovery link (lws10-oauth made
+it the token request's `resource` until #325, when the realm took over).
 
 ### The agent identifier
 
@@ -268,7 +277,8 @@ lws10-core leaves the policy language to the server. This one speaks two, chosen
 with `:LWSAccessControl` in `settings.ttl` ([configuration.md](configuration.md#access-control)):
 
 - **`"odrl"` — the default.** ODRL 2.2 policies in the LWS ODRL access profile (lws10-odrl-profile, the
-  `odrl-profile` proposal of w3c/lws-protocol), evaluated by `OdrlEngine` from `urn:lws:odrl`.
+  `odrl-profile` proposal of w3c/lws-protocol until #324 merged it on 15 December 2026), evaluated by
+  `OdrlEngine` from `urn:lws:odrl`.
 - **`"acp"`.** Solid Access Control Policies, evaluated by `AcpEngine` from `urn:lws:acp` (below).
 
 From the outside the two are interchangeable: a resource's own policy is its `.acr` auxiliary resource
@@ -489,20 +499,39 @@ These are specified by the LWS Access Requests and Grants (lws10-access) and its
 3 December 2026 moved it, unchanged, into those two documents (w3c/lws-protocol#310). Two service
 endpoints let agents negotiate access without editing policies by hand:
 
-- `POST /.access/requests` — an agent asks for access (an ODRL request). Anyone authenticated may ask.
+- `POST /.access/requests` — an agent asks for access (an ODRL request). Anyone authenticated may ask,
+  for itself (or for everyone, `foaf:Agent`): a request whose assignee is somebody else is `403`, as the
+  profile's security considerations encourage.
 - `POST /.access/grants` — a **controller** grants access. Creating a grant is load-bearing: it
   **installs a real policy** on the target, in the storage's policy language; deleting the grant
   (`DELETE /.access/grants/{id}`) **removes** that policy, whichever language it was installed in.
 
 Both `POST`s return `201 Created` with a `Location`. Requests and grants are stored in a hidden internal
 graph; a controller sees all of them, a requester their own requests, an assignee the grants made out to
-them.
+them — but not a grant whose permission for it carries a `client` constraint the client it is using does
+not meet (the profile's privacy considerations).
 
-Under **ODRL** each target of each access item becomes an ODRL `Agreement` of its own
-(`urn:lws:grantpolicy:{id}-{n}`): one permission with the item's actions, its assignee (`foaf:Agent` for
-the public), the granting agent as assigner, the target as a single asset, and every constraint as an ODRL
-constraint — `client eq`, `format`/`type`/`purpose isAnyOf`, `dateTime gteq` the start and `lt` the end.
-Under **ACP** the action maps to a mode: `read → Read`, `create → Append`, `modify`/`delete → Write`.
+**The shape** (lws10-access and lws10-odrl-profile since w3c/lws-protocol#324, 15 December 2026). Each
+`access` item is an ODRL policy of the profile — `Request` in a request, `Agreement` in a grant — with
+`profile: "https://www.w3.org/TR/lws10-odrl-profile/"`, one or more `permission`s (`action` among `read`,
+`modify`, `create`, `delete`; `assignee`; in a grant, `assigner`, REQUIRED on every one; `target`, a
+resource's URI or `{"type": "AssetCollection", "source": container, "refinement": [...]}`; and
+`constraint`s), and the document's `@context` naming both `https://www.w3.org/ns/lws/v1` and
+`https://www.w3.org/ns/lws/odrl/v1`. It is read by `OdrlJson`, the reader of the storage's own policies,
+and refused (`400`/`422`) for anything outside the profile — a prohibition included. The services'
+`conformsTo` is the profile's URL. The 3 December shape (an `AccessPolicy` with a target matcher and
+`value`s) is still accepted.
+
+Under **ODRL** a grant's `Agreement` is installed as it stands, under an identifier of the grant's own
+(`urn:lws:grantpolicy:{id}-{n}`), its constraints and refinements evaluated by `OdrlEngine`. (An item of
+the 3 December shape becomes one such `Agreement` per target: one permission with its actions, its
+assignee, the granting agent as assigner, the target as a single asset, and every constraint as an ODRL
+constraint — `client eq`, `format`/`type`/`purpose isAnyOf`, `dateTime gteq` the start and `lt` the end.)
+Under **ACP** each permission and target becomes an ACR node: the action maps to a mode (`read → Read`,
+`create → Append`, `modify`/`delete → Write`); a single resource is governed by `acp:accessControl`, an
+asset collection's container and everything within it by `acp:accessControl` and
+`acp:memberAccessControl`; refinements are constraint nodes asked of each member. What ACP cannot express
+— a logical constraint, `neq`, `isNoneOf`, `isAllOf` — is refused `422`.
 
 ### Two safety rules
 
@@ -512,8 +541,8 @@ Under **ACP** the action maps to a mode: `read → Read`, `create → Append`, `
    wins when there are several), and `AcpEngine.activeNow` skips that ACR outside the window. A single
    `client eq` is an `acp:client` matcher. **`format`**, **`type`** and any further `client`
    constraint are `lwsx:constraint` nodes on the same ACR node, and `AcpEngine.constraintsHold` skips
-   the ACR unless every one holds for the resource as it is now (its media type by essence, the LWS
-   type its `rel="type"` link names, the requesting client). So a PUT that changes a media type takes
+   the ACR unless every one holds for the resource as it is now (its media type by essence, any of the
+   types its `rel="type"` links name — its LWS type and its declared types — the requesting client). So a PUT that changes a media type takes
    a resource out of a `format`-constrained grant at once. **`purpose`** is accepted and never
    satisfied: an HTTP request carries no purpose signal, so granting on one would over-grant. An
    operand or operator outside the access profile is **refused `422`**, never half-honored.
@@ -522,7 +551,7 @@ Under **ACP** the action maps to a mode: `read → Read`, `create → Append`, `
    `acp:resource <target>` — *not* by editing `{target}.acr`, so a later `PUT {target}.acr` cannot wipe
    an outstanding grant. Revoking the grant removes exactly what it installed.
 
-Only a `Control`-holder on the target may create a grant for it.
+Only a `Control`-holder on the target — on an asset collection's container — may create a grant for it.
 
 On grant creation, each non-public assignee is sent, at the grant's `inbox` (lws10-access §5.3, a URI on
 the grant itself; an `inbox` on the policy, read before, is still honoured when the grant has none), a **signed

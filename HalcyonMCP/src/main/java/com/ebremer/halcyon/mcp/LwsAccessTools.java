@@ -1,9 +1,9 @@
 package com.ebremer.halcyon.mcp;
 
+import com.ebremer.lws.client.AccessRequests;
 import com.ebremer.lws.client.LwsClient;
 import com.ebremer.lws.config.LwsStorageConfig;
 import jakarta.json.Json;
-import jakarta.json.JsonArrayBuilder;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashSet;
 import java.util.Locale;
@@ -18,12 +18,12 @@ import org.springframework.ai.tool.annotation.ToolParam;
  * any read tool) asks for access the protocol way: a POST to the storage's
  * Data Sharing Service ({@code .access/requests}).
  *
- * <p>The request grants nothing by itself — it records an ODRL/ActivityStreams
- * {@code AccessRequest} (the caller's CID URL as {@code assignee}, the resource
- * as {@code target}, the requested actions), and a storage controller answers
- * it with a grant. It is the exact document the storage's own
- * {@code AccessRequestPanel} posts; the tool just lets an agent file it for
- * itself.
+ * <p>The request grants nothing by itself — it records an {@code AccessRequest} whose access
+ * item is an ODRL {@code Request} of the LWS ODRL access profile (w3c/lws-protocol#324: the
+ * caller's CID URL as the permission's {@code assignee}, the resource as its {@code target}, the
+ * requested actions), and a storage controller answers it with a grant. It is the exact document the
+ * storage's own {@code AccessRequestPanel} posts ({@link AccessRequests}); the tool just lets an agent
+ * file it for itself.
  */
 public class LwsAccessTools {
 
@@ -63,9 +63,9 @@ public class LwsAccessTools {
                     .build().toString();
         }
 
-        String doc = accessRequestJson(cidUrl, resource, requested);
+        String doc = accessRequestJson(cfg.storageRootUri(), cidUrl, resource, requested);
         LwsClient.Result r = caller.lwsClient().post(cfg.accessRequestsUri(), null,
-                "application/ld+json; profile=\"https://www.w3.org/ns/lws/v1\"", doc.getBytes(StandardCharsets.UTF_8), false);
+                AccessRequests.MEDIA_TYPE, doc.getBytes(StandardCharsets.UTF_8), false);
         if (r.status() == 201) {
             return Json.createObjectBuilder()
                     .add("resource", resource)
@@ -110,21 +110,11 @@ public class LwsAccessTools {
     }
 
     /**
-     * The ActivityStreams {@code AccessRequest} document — the same shape the
-     * storage's {@code AccessRequestPanel} posts. Split out so the payload is
-     * testable without a live Data Sharing Service.
+     * The {@code AccessRequest} document — the same one the storage's {@code AccessRequestPanel}
+     * posts ({@link AccessRequests#request}). Split out so the payload is testable without a live Data
+     * Sharing Service.
      */
-    static String accessRequestJson(String cidUrl, String resource, Set<String> actions) {
-        JsonArrayBuilder actionArr = Json.createArrayBuilder();
-        actions.forEach(actionArr::add);
-        return Json.createObjectBuilder()
-                .add("@context", "https://www.w3.org/ns/activitystreams")
-                .add("type", "AccessRequest")
-                .add("access", Json.createArrayBuilder().add(Json.createObjectBuilder()
-                        .add("action", actionArr)
-                        .add("assignee", cidUrl)
-                        .add("target", Json.createObjectBuilder()
-                                .add("value", Json.createArrayBuilder().add(resource)))))
-                .build().toString();
+    static String accessRequestJson(String storage, String cidUrl, String resource, Set<String> actions) {
+        return AccessRequests.request(storage, cidUrl, resource, actions).toString();
     }
 }

@@ -133,7 +133,9 @@ public final class LwsRdf {
             Map.entry("constraint", ODRL + "constraint"),
             Map.entry("leftOperand", ODRL + "leftOperand"),
             Map.entry("operator", ODRL + "operator"),
-            Map.entry("rightOperand", ODRL + "rightOperand"));
+            Map.entry("rightOperand", ODRL + "rightOperand"),
+            Map.entry("source", ODRL + "source"),
+            Map.entry("refinement", ODRL + "refinement"));
 
     /** {@code type} value -> class IRI. A short value not here, and not already an IRI, falls back to lws:. */
     private static final Map<String, String> TYPES = Map.ofEntries(
@@ -156,6 +158,10 @@ public final class LwsRdf {
             Map.entry("AccessGrant", LWS.NS + "AccessGrant"),
             Map.entry("AccessRequest", LWS.NS + "AccessRequest"),
             Map.entry("AccessPolicy", LWS.NS + "AccessPolicy"),
+            // The ODRL access profile's policies and targets (#324).
+            Map.entry("Request", ODRL + "Request"),
+            Map.entry("Agreement", ODRL + "Agreement"),
+            Map.entry("AssetCollection", ODRL + "AssetCollection"),
             Map.entry("JsonWebKey", SEC + "JsonWebKey"),
             Map.entry("Multikey", SEC + "Multikey"),
             Map.entry("Announce", AS.NS + "Announce"));
@@ -200,11 +206,12 @@ public final class LwsRdf {
 
     /**
      * The LWS vocabulary's JSON-LD context: the file the Working Group's CI builds from
-     * {@code lws10-vocab/vocabulary.yml}, as published on 14 December 2026 after w3c/lws-protocol
-     * dee55cc, unmodified (sha256
-     * {@code 440c26e5b6d8734289459dbbaebaa3378fe37af036c0d1aa4b13c281003fa0fb}; it scopes
-     * {@code format} and {@code size} inside {@code representations}, #277, and since #323 defines
-     * {@code ExposedMetadata}, with its {@code properties}) — the copy the
+     * {@code lws10-vocab/vocabulary.yml}, as published on 15 December 2026 after w3c/lws-protocol
+     * c7e94f0, unmodified (sha256
+     * {@code 5a7ca60749e45ef38477f5b5c0906b21b631094ea12e4f195ca270de62de9820}; it scopes
+     * {@code format} and {@code size} inside {@code representations}, #277, defines
+     * {@code ExposedMetadata} since #323, and since #324 leaves the ODRL terms to the access profile's
+     * own context) — the copy the
      * Touchstone harness judges the LWS profile with, and the one the Working Group checks its tabbed
      * examples with. Replace it byte for byte when the vocabulary changes: a hand-edited copy would let
      * this storage's RDF and a client's reading of the same lws+json disagree.

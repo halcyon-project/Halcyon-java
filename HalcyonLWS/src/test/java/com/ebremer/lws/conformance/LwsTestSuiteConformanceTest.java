@@ -1239,6 +1239,83 @@ class LwsTestSuiteConformanceTest {
         }
     }
 
+    // --- Access requests and grants in the ODRL access profile (#324) ----------
+
+    private static final String ODRL_PROFILE = "https://www.w3.org/TR/lws10-odrl-profile/";
+    private static final String ODRL_CONTEXT = "https://www.w3.org/ns/lws/odrl/v1";
+
+    /**
+     * lws10-odrl-profile since w3c/lws-protocol#324 (15 December 2026): "A server that supports this
+     * profile SHOULD include the same URI in the conformsTo property of its access request and access
+     * grant service descriptions", the profile's URL.
+     */
+    @Test
+    void theSharingServicesConformToTheOdrlAccessProfile() throws Exception {
+        JsonObject description = send("GET", "/alice/", null, Map.of("Accept", CID), null).json();
+        int found = 0;
+        for (JsonValue v : description.getJsonArray("service")) {
+            JsonObject service = v.asJsonObject();
+            String type = service.get("type").toString();
+            if (type.contains("AccessRequestService") || type.contains("AccessGrantService")) {
+                assertEquals(List.of(ODRL_PROFILE), strings(service.getJsonArray("conformsTo")), type);
+                found++;
+            }
+        }
+        assertEquals(2, found);
+    }
+
+    /**
+     * An access grant whose access item is an ODRL {@code Agreement} of the profile, as lws10-access's
+     * example has it since #324, posted to the grant service: it installs what it grants — read on an
+     * asset collection, the container and what is within it — which the assignee then exercises with
+     * an access token, and revoking it removes that again. The assignee's own request is an ODRL
+     * {@code Request} in the same shape.
+     */
+    @Test
+    void anOdrlAgreementGrantsWhatItSaysUntilItIsRevoked() throws Exception {
+        givenContainer("/alice/shared/", false);
+        givenDataResource("/alice/shared/note.txt", SHOPPING_LIST, false);
+        String bobId = "https://id.example/bob";
+        Instant now = Instant.now();
+        String bob = accessToken(bobId, now, now.plusSeconds(300));
+        String asJsonLd = "application/ld+json; profile=\"https://www.w3.org/ns/lws/v1\"";
+
+        String request = "{\"@context\": [\"https://www.w3.org/ns/lws/v1\", \"" + ODRL_CONTEXT + "\"],"
+                + "\"type\": [\"AccessRequest\"], \"storage\": \"" + STORAGE + "\","
+                + "\"access\": [{\"type\": [\"Request\"], \"uid\": \"https://access.example/request/1#policy\","
+                + " \"profile\": \"" + ODRL_PROFILE + "\", \"permission\": [{\"action\": [\"read\"],"
+                + " \"assignee\": \"" + bobId + "\", \"target\": {\"type\": \"AssetCollection\","
+                + " \"source\": \"" + SITE + "/alice/shared/\"}}]}]}";
+        Res asked = send("POST", "/alice/.access/requests", bob, Map.of("Content-Type", asJsonLd),
+                request.getBytes(StandardCharsets.UTF_8));
+        assertEquals(201, asked.status(), asked.text());
+        assertEquals(404, send("GET", "/alice/shared/note.txt", bob, Map.of(), null).status(),
+                "a request grants nothing");
+
+        String grant = request.replace("AccessRequest", "AccessGrant").replace("[\"Request\"]", "[\"Agreement\"]")
+                .replace("\"action\": [\"read\"],", "\"action\": [\"read\"], \"assigner\": \"" + ALICE + "\",");
+        Res granted = send("POST", "/alice/.access/grants", owner(), Map.of("Content-Type", asJsonLd),
+                grant.getBytes(StandardCharsets.UTF_8));
+        assertEquals(201, granted.status(), granted.text());
+        assertEquals(200, send("GET", "/alice/shared/", bob, Map.of("Accept", LWS_JSON), null).status());
+        assertEquals(200, send("GET", "/alice/shared/note.txt", bob, Map.of(), null).status());
+        assertEquals(404, send("GET", "/alice/", bob, Map.of("Accept", LWS_JSON), null).status(),
+                "nothing outside the collection: not even the storage root that holds it");
+
+        Res record = send("GET", local(granted.location()), bob, Map.of("Accept", LWS_JSON), null);
+        assertEquals(200, record.status(), "the assignee may read the grant made out to it: " + record.text());
+        assertEquals("Agreement", record.json().getJsonArray("access").getJsonObject(0)
+                .getJsonArray("type").getString(0));
+
+        assertEquals(400, send("POST", "/alice/.access/grants", owner(), Map.of("Content-Type", asJsonLd),
+                grant.replace("\"assigner\": \"" + ALICE + "\",", "").getBytes(StandardCharsets.UTF_8)).status(),
+                "an Agreement's permissions name their assigner");
+
+        assertEquals(204, send("DELETE", local(granted.location()), owner(), Map.of(), null).status());
+        assertEquals(404, send("GET", "/alice/shared/note.txt", bob, Map.of(), null).status(),
+                "revoked, it grants nothing");
+    }
+
     /**
      * Not a suite entry: what Touchstone's {@code linkset-patch-merge} sent before the 5 October
      * draft made JSON Patch the required format. JSON Merge Patch is still accepted, and a merge
@@ -1498,7 +1575,7 @@ class LwsTestSuiteConformanceTest {
         Res json = send("GET", "/alice/odrl.txt.acr", owner(), Map.of("Accept", "application/ld+json"), null);
         assertEquals(200, json.status(), json.text());
         assertTrue(json.header("Content-Type").orElseThrow().startsWith("application/ld+json"));
-        assertEquals(uri + ".acr", json.json().getString("id"));
+        assertEquals(uri + ".acr", json.json().getString("uid"), "the profile's identifier, since #324");
         assertEquals("https://www.w3.org/TR/lws10-odrl-profile/", json.json().getString("profile"));
 
         Res ttl = send("GET", "/alice/odrl.txt.acr", owner(), Map.of("Accept", "text/turtle"), null);
@@ -1718,6 +1795,27 @@ class LwsTestSuiteConformanceTest {
         assertEquals("invalid_target", r.json().getString("error"));
     }
 
+    /**
+     * lws10-oauth since #325: a {@code resource} that does not belong to a realm the authorization
+     * server issues tokens for MUST be rejected with {@code invalid_target} — here, URIs that only look
+     * as if they were within the storage — and that is decided before the credential is read.
+     */
+    @Test
+    void aResourceOutsideEveryRealmIsAnInvalidTarget() throws Exception {
+        for (String resource : List.of(SITE + "/alice-other/x", SITE + "/alice/../bob/x",
+                SITE + "/alice/x#fragment", "https://unknown.example/alice/x")) {
+            String form = "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Atoken-exchange"
+                    + "&resource=" + enc(resource)
+                    + "&subject_token_type=urn%3Aietf%3Aparams%3Aoauth%3Atoken-type%3Aid_token"
+                    + "&subject_token=eyJ0eXAiOiJKV1QiLCJhbGciOiJFUzI1NiJ9.e30.c2ln";
+            Res r = send("POST", AuthorizationServerSettings.TOKEN_PATH, null,
+                    Map.of("Content-Type", "application/x-www-form-urlencoded"),
+                    form.getBytes(StandardCharsets.UTF_8));
+            assertEquals(400, r.status(), resource);
+            assertEquals("invalid_target", r.json().getString("error"), resource);
+        }
+    }
+
     /** {@code authz-expired-token-rejected}. */
     @Test
     void authzExpiredTokenRejected() throws Exception {
@@ -1809,13 +1907,13 @@ class LwsTestSuiteConformanceTest {
     }
 
     /**
-     * Discovery end to end, as Touchstone's harness and a conforming client do it: an anonymous
-     * request is refused; the {@code Link} of the 401 names the storage, which is the token request's
-     * {@code resource}; the challenge's {@code resource_metadata} names the authorization server,
-     * whose RFC 8414 metadata names the token endpoint; a self-issued did:key credential (the CID
-     * suite, which needs nothing reachable) is exchanged there; the token's {@code aud} includes the
-     * storage as the client named it; and the storage accepts it — the agent owns nothing, so it may
-     * be refused, but never as unauthenticated.
+     * Discovery end to end, as lws10-oauth has it since w3c/lws-protocol#325 (15 December 2026): an
+     * anonymous request is refused; its challenge names the {@code realm} and the
+     * {@code resource_metadata}, which names the authorization server, whose RFC 8414 metadata names
+     * the token endpoint; a self-issued did:key credential (the CID suite, which needs nothing
+     * reachable) is exchanged there with the requested URI as the {@code resource}; the token's
+     * {@code aud} includes the realm, which the client "MUST verify"; and the storage accepts it — the
+     * agent owns nothing, so it may be refused, but never as unauthenticated.
      */
     @Test
     void aClientDiscoversTheAuthorizationServerFromA401AndGetsATokenTheStorageAccepts()
@@ -1824,10 +1922,11 @@ class LwsTestSuiteConformanceTest {
 
         Res refused = send("GET", "/alice/private/", null, Map.of("Accept", LWS_JSON), null);
         assertEquals(401, refused.status());
-        String resource = refused.link(REL_STORAGE).orElseThrow().target();
-        assertEquals(STORAGE, resource);
-        String metadataUrl = authParams(refused.header("WWW-Authenticate").orElseThrow().substring(7))
-                .get("resource_metadata");
+        String resource = SITE + "/alice/private/";
+        Map<String, String> challenge = authParams(refused.header("WWW-Authenticate").orElseThrow().substring(7));
+        String realm = challenge.get("realm");
+        assertEquals(cfg.realm(), realm);
+        String metadataUrl = challenge.get("resource_metadata");
         String issuer = send("GET", local(metadataUrl), null, Map.of("Accept", "application/json"), null)
                 .json().getJsonArray("authorization_servers").getString(0);
         // RFC 8414 §3.1: the well-known suffix goes between the issuer's host and its path.
@@ -1863,10 +1962,14 @@ class LwsTestSuiteConformanceTest {
         JsonValue aud = claims.get("aud");
         List<String> audiences = aud instanceof JsonArray a ? strings(a)
                 : List.of(((JsonString) aud).getString());
-        assertTrue(audiences.contains(resource), "aud MUST include the resource requested: " + aud);
+        assertTrue(audiences.contains(realm), "aud MUST include the realm URI of the 401: " + aud);
 
         Res r = send("GET", "/alice/private/", token, Map.of("Accept", LWS_JSON), null);
         assertTrue(r.status() == 403 || r.status() == 404, r.status() + " " + r.text());
+
+        // The token is good for the realm, not just the resource named: a sibling resource accepts it.
+        Res sibling = send("GET", "/alice/", token, Map.of("Accept", LWS_JSON), null);
+        assertTrue(sibling.status() != 401, sibling.status() + " " + sibling.text());
     }
 
     // --- Assertions ---------------------------------------------------------
@@ -1889,9 +1992,9 @@ class LwsTestSuiteConformanceTest {
         String requested = SITE + path;
         String metadataUrl = p.get("resource_metadata");
         assertEquals(SITE + ProtectedResourceMetadataServlet.PATH + path, metadataUrl, challenge);
-        assertEquals(List.of("resource_metadata", "as_uri", "realm"),
+        assertEquals(List.of("realm", "resource_metadata", "as_uri"),
                 p.keySet().stream().filter(k -> !k.equals("error")).toList(),
-                "resource_metadata first: " + challenge);
+                "realm and resource_metadata, then the legacy as_uri: " + challenge);
         URI m = URI.create(metadataUrl);
         URI q = URI.create(requested);
         assertEquals(q.getScheme() + "://" + q.getRawAuthority(), m.getScheme() + "://" + m.getRawAuthority(),
@@ -1899,8 +2002,10 @@ class LwsTestSuiteConformanceTest {
         assertEquals(error, p.get("error"), challenge);
         assertEquals(as.settings().issuer(), p.get("as_uri"));
         String realm = p.get("realm");
+        assertEquals(cfg.realm(), realm, "#325: the realm URI of the requested resource, its storage's");
+        assertTrue(URI.create(realm).isAbsolute(), "the realm MUST be an absolute URI");
         assertTrue((requested + "/").startsWith(realm.endsWith("/") ? realm : realm + "/"),
-                "the request URI is logically contained within the legacy realm: " + challenge);
+                "the request URI is within the realm: " + challenge);
         assertEquals(STORAGE, r.link(REL_STORAGE).orElseThrow().target(),
                 "the 401 MUST also link the storage");
 

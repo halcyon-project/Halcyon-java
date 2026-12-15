@@ -7,11 +7,12 @@ conformant storage server inside Halcyon:
 - **[lws10-core](https://w3c.github.io/lws-protocol/lws10-core/)** — resources, containers, content
   negotiation, conditional requests, linksets, discovery and notifications
 - **[lws10-oauth](https://w3c.github.io/lws-protocol/lws10-oauth/)** — the **authorization framework**
-  (an OAuth 2.0 authorization server exchanging credentials for access tokens), core's until
-  23 November 2026
+  (an OAuth 2.0 authorization server exchanging credentials for access tokens audience-restricted to
+  the challenge's `realm`), core's until 23 November 2026
 - **[lws10-access](https://w3c.github.io/lws-protocol/lws10-access/)** and
-  **[lws10-odrl-profile](https://w3c.github.io/lws-protocol/lws10-odrl-profile/)** — ODRL-based access
-  requests & grants, core's until 3 December 2026
+  **[lws10-odrl-profile](https://w3c.github.io/lws-protocol/lws10-odrl-profile/)** — access requests &
+  grants whose items are ODRL `Request`s and `Agreement`s of the LWS ODRL access profile (since
+  15 December 2026), core's until 3 December 2026
 - **[lws10-index](https://w3c.github.io/lws-protocol/lws10-index/)** — a Type Index and a Type Search
   service, the latter over the HTTP `QUERY` method
 - **[lws10-notifications-webhook](https://w3c.github.io/lws-protocol/lws10-notifications-webhook/)** —
@@ -81,7 +82,8 @@ a file into the folder and it appears as a resource within a second or two. See
   storage's RFC 9728 protected resource metadata, which every `401` points to
 - Webhook notifications signed with RFC 9421
 - Type Index / Type Search (HTTP `QUERY`), authorization-filtered by construction
-- ODRL access requests and grants that install/remove policies (ODRL `Agreement`s, or ACP nodes)
+- ODRL access requests and grants (`Request`s and `Agreement`s of the LWS ODRL access profile) that
+  install/remove policies (the `Agreement`s themselves, or ACP nodes)
 - RFC 9457 `application/problem+json` error bodies throughout
 
 ## Quick start

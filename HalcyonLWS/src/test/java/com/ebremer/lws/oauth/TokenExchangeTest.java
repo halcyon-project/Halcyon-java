@@ -192,22 +192,30 @@ class TokenExchangeTest {
                 ex.exchange(request(OTHER_STORAGE, cred), null).accessToken()));
     }
 
+    /**
+     * lws10-oauth since w3c/lws-protocol#325: the resource "MUST be the requested URI that produced the
+     * 401", the authorization server "MUST determine the realm URI of the identified resource", and
+     * aud "MUST include the realm URI". Any URI within a storage is within its realm. A client of the
+     * drafts before #325 sent the storage URI, with its slash, and finds that in aud too.
+     */
     @Test
-    void theAudienceIsTheStorageAsTheClientSpelledIt() {
-        // lws10-core: the resource "MUST be the URI of the storage ... as provided in the Link header
-        // of an unauthorized response" -- the storage URI, with its trailing slash -- and aud "MUST
-        // include the URI supplied by the client in the resource parameter". A client of the earlier
-        // drafts asked for the challenge's realm, the base URI without the slash, and gets that.
+    void theAudienceIsTheRealmOfTheResourceRequested() {
         var ex = exchange(accepts(ALICE, CLIENT));
         String cred = credential(NOW.plusSeconds(3600));
 
-        assertEquals(java.util.Set.of(STORAGE + "/"), audienceOf(
-                ex.exchange(request(STORAGE + "/", cred), null).accessToken()));
-        assertEquals(java.util.Set.of(STORAGE), audienceOf(
-                ex.exchange(request(STORAGE, cred), null).accessToken()));
-        assertEquals(STORAGE + "/", settings().audienceFor(" " + STORAGE + "// "),
-                "however the slash is repeated, it is the one storage URI");
-        assertNull(settings().audienceFor(STORAGE + "x/"));
+        for (String resource : List.of(STORAGE, STORAGE + "/notes/", STORAGE + "/notes/list.txt",
+                STORAGE + "/notes/list.txt.meta", STORAGE + "/notes/?cursor=abc", STORAGE + "/a%20b")) {
+            assertEquals(java.util.Set.of(STORAGE), audienceOf(
+                    ex.exchange(request(resource, cred), null).accessToken()), resource);
+        }
+        assertEquals(java.util.Set.of(STORAGE, STORAGE + "/"), audienceOf(
+                ex.exchange(request(STORAGE + "/", cred), null).accessToken()),
+                "the earlier drafts' storage URI is kept beside the realm");
+        assertEquals(STORAGE, settings().realmFor(" " + STORAGE + "/notes/ "));
+        assertEquals(STORAGE, settings().realmFor(ORIGIN.toUpperCase(java.util.Locale.ROOT) + "/W3Clws/x"),
+                "a scheme and host compare case-insensitively");
+        assertEquals(OTHER_STORAGE, settings().realmFor(OTHER_STORAGE + "/x"),
+                "/W3ClwsSlash/x is within /W3ClwsSlash, not /W3Clws");
     }
 
     // --- Refusals -----------------------------------------------------------
@@ -222,9 +230,11 @@ class TokenExchangeTest {
 
         assertEquals("invalid_target",
                 refused(() -> ex.exchange(request(UNKNOWN_STORAGE, cred), null)).error());
-        assertEquals("invalid_target",
-                refused(() -> ex.exchange(request(STORAGE + "/sub/resource", cred), null)).error(),
-                "a resource inside a storage is not the storage");
+        for (String outside : List.of(STORAGE + "x/", STORAGE + "-other/r", STORAGE + "/../elsewhere/",
+                STORAGE + "/a/./b", STORAGE + "/notes/#frag", "urn:x:" + STORAGE, "/relative/path", "not a uri")) {
+            assertEquals("invalid_target",
+                    refused(() -> ex.exchange(request(outside, cred), null)).error(), outside);
+        }
     }
 
     @Test

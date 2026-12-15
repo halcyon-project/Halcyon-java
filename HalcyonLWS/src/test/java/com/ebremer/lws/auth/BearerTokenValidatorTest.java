@@ -53,10 +53,10 @@ class BearerTokenValidatorTest {
                 request("/lws/private/", null));
 
         assertEquals(401, w.status);
-        assertEquals("Bearer resource_metadata=\"" + SITE + PRM + "/lws/private/\"", w.challenge(),
-                "RFC 6750 §3.1: no error code when nothing was presented");
+        assertEquals("Bearer realm=\"" + SITE + "/lws\", resource_metadata=\"" + SITE + PRM + "/lws/private/\"",
+                w.challenge(), "RFC 6750 §3.1: no error code when nothing was presented");
         assertEquals("<" + SITE + "/lws/>; rel=\"" + REL_STORAGE + "\"", w.headers.get("Link"),
-                "the 401 MUST also link the storage, whose URI a token is then requested for");
+                "the 401 still links the storage, lws10-core's discovery link");
         assertEquals("application/problem+json", w.contentType);
     }
 
@@ -68,29 +68,47 @@ class BearerTokenValidatorTest {
         Map<String, String> p = params(w.challenge());
         assertEquals(SITE + PRM + "/lws/private/", p.get("resource_metadata"));
         assertEquals("invalid_token", p.get("error"));
-        assertEquals(List.of("resource_metadata", "error"), List.copyOf(p.keySet()));
+        assertEquals(List.of("realm", "resource_metadata", "error"), List.copyOf(p.keySet()));
+    }
+
+    /**
+     * lws10-oauth since w3c/lws-protocol#325: a conforming challenge MUST include {@code realm}, "an
+     * absolute URI that identifies the protection space to which the requested resource belongs", to
+     * which an access token for it is audience-restricted: the storage's base URI, whatever resource
+     * was requested, and with or without the legacy parameters.
+     */
+    @Test
+    void everyChallengeNamesTheRealmTheTokenIsFor() throws IOException {
+        for (boolean legacy : new boolean[] {false, true}) {
+            for (String path : List.of("/lws", "/lws/", "/lws/notes/list.txt", "/lws/notes/list.txt.meta")) {
+                Map<String, String> p = params(write(validator(SITE, legacy).unauthenticated("x"),
+                        request(path, null)).challenge());
+                assertEquals(SITE + "/lws", p.get("realm"), path);
+                assertTrue(java.net.URI.create(p.get("realm")).isAbsolute());
+            }
+        }
     }
 
     @Test
-    void theLegacyChallengeKeepsAsUriAndRealmAfterResourceMetadata() throws IOException {
+    void theLegacyChallengeKeepsAsUriAfterRealmAndResourceMetadata() throws IOException {
         Written none = write(validator(SITE, true).unauthenticated("x"), request("/lws/c/", null));
         Written bad = write(validator(SITE, true).unauthorized("invalid_token", "x"),
                 request("/lws/c/", null));
 
-        assertEquals("Bearer resource_metadata=\"" + SITE + PRM + "/lws/c/\", as_uri=\"" + AS
-                + "\", realm=\"" + SITE + "/lws\"", none.challenge());
-        assertEquals(List.of("resource_metadata", "as_uri", "realm", "error"),
+        assertEquals("Bearer realm=\"" + SITE + "/lws\", resource_metadata=\"" + SITE + PRM
+                + "/lws/c/\", as_uri=\"" + AS + "\"", none.challenge());
+        assertEquals(List.of("realm", "resource_metadata", "as_uri", "error"),
                 List.copyOf(params(bad.challenge()).keySet()),
-                "resource_metadata first, the legacy pair after it, the error last");
+                "realm and resource_metadata first, the legacy as_uri after them, the error last");
     }
 
     @Test
-    void withoutTheLegacyChallengeThereIsNoAsUriOrRealm() throws IOException {
+    void withoutTheLegacyChallengeThereIsNoAsUri() throws IOException {
         Map<String, String> p = params(write(validator(SITE, false).unauthorized("invalid_token", "x"),
                 request("/lws/c/", null)).challenge());
 
         assertFalse(p.containsKey("as_uri"));
-        assertFalse(p.containsKey("realm"));
+        assertEquals(SITE + "/lws", p.get("realm"), "realm is no longer a legacy parameter");
     }
 
     // --- Which resource -----------------------------------------------------

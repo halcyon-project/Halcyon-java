@@ -367,9 +367,9 @@ term of the vocabulary and is not emitted.)
     { "type": "NotificationService", "serviceEndpoint": "{root}.notifications/subscriptions",
       "subscriptionType": ["WebhookSubscription"] },
     { "type": "AccessRequestService","serviceEndpoint": "{root}.access/requests",
-      "conformsTo": ["https://www.w3.org/ns/lws#AccessProfile"] },
+      "conformsTo": ["https://www.w3.org/TR/lws10-odrl-profile/"] },
     { "type": "AccessGrantService",  "serviceEndpoint": "{root}.access/grants",
-      "conformsTo": ["https://www.w3.org/ns/lws#AccessProfile"] }
+      "conformsTo": ["https://www.w3.org/TR/lws10-odrl-profile/"] }
   ]
 }
 ```
@@ -402,8 +402,8 @@ GET {site}/.well-known/oauth-protected-resource/W3Clws/3f2a…
 
 - **`resource`** is the URL the client requested, character for character (still percent-encoded, the
   query kept): RFC 9728 §3.3 has a client discard metadata whose `resource` differs, and lws10-oauth's
-  discovery validation repeats it. The resource is the requested one, not the storage; the storage, which
-  the client names as the token request's `resource`, is the 401's `Link`.
+  discovery validation repeats it. It is also what the client names as the token request's `resource`
+  (lws10-oauth since w3c/lws-protocol#325); the token's audience is the challenge's `realm`.
 - **`authorization_servers`** — REQUIRED by lws10-oauth, with at least one issuer — is the issuer whose
   tokens the storage accepts: this instance's embedded authorization server, or, with
   `:LWSAuthorizationServer false`, the issuer discovered from Keycloak.
@@ -435,6 +435,28 @@ made fast (candidate enumeration via the TDB2 quad index, then a per-candidate a
 See [notifications.md](notifications.md) and [security.md](security.md). Note the create-response codes
 differ: **`POST /.notifications/subscriptions` returns `200 OK`** (with `Location`), while **`POST` to
 `/.access/requests` or `/.access/grants` returns `201 Created`**.
+
+An access request or grant is JSON-LD whose `access` items are ODRL policies of the LWS ODRL access
+profile (since w3c/lws-protocol#324): a `Request` in a request, an `Agreement` in a grant.
+
+```json
+{ "@context": ["https://www.w3.org/ns/lws/v1", "https://www.w3.org/ns/lws/odrl/v1"],
+  "type": ["AccessGrant"],
+  "storage": "{root}",
+  "access": [{ "type": ["Agreement"],
+               "uid": "https://access.example/grant/1#policy",
+               "profile": "https://www.w3.org/TR/lws10-odrl-profile/",
+               "permission": [{ "action": ["read"],
+                                "assigner": "https://id.example/owner",
+                                "assignee": "https://id.example/agent",
+                                "target": { "type": "AssetCollection", "source": "{root}projects/" },
+                                "constraint": [{ "leftOperand": "dateTime", "operator": "lteq",
+                                                 "rightOperand": { "@value": "2027-06-09T10:00:00Z",
+                                                                   "type": "xsd:dateTime" } }] }] }] }
+```
+
+A request's assignee is the requesting agent (or `foaf:Agent`); a grant's permissions each name their
+`assigner`. Anything outside the profile is `400`/`422`. The 3 December shape is still accepted.
 
 ### `/.iiif` — IIIF Image service
 
@@ -525,7 +547,7 @@ Other `Prefer` tokens are not honored (which the spec permits).
 | `Content-Range` | On a single-range `206`; each part of a `multipart/byteranges` `206` carries its own. |
 | `Preference-Applied` | `set-linkset` when a combined content-and-metadata update was applied (see request headers). |
 | `Allow` | Per the OPTIONS table above. |
-| `WWW-Authenticate` | `Bearer resource_metadata="<metadata URL>"[, as_uri="<issuer>", realm="<storage>"][, error="…"]` on `401`. `resource_metadata` (REQUIRED since w3c/lws-protocol#256) is the RFC 9728 §3.1 metadata URL of the URL requested, query kept — see [Protected resource metadata](#protected-resource-metadata). `as_uri` and `realm`, the parameters the drafts required before 19 October 2026, follow it while `:LWSLegacyChallenge` is on (the default), for clients that still read them. `error` is omitted when no credentials were presented (RFC 6750: there is no failure to describe). The `401` also carries the `lws#storage` `Link`, the storage a client names as the token request's `resource`. |
+| `WWW-Authenticate` | `Bearer realm="<storage>", resource_metadata="<metadata URL>"[, as_uri="<issuer>"][, error="…"]` on `401`. `realm` (REQUIRED since w3c/lws-protocol#325) is the storage's base URI, the protection space the requested resource belongs to and the audience of a token for it. `resource_metadata` (REQUIRED since #256) is the RFC 9728 §3.1 metadata URL of the URL requested, query kept — see [Protected resource metadata](#protected-resource-metadata). `as_uri`, which the drafts required before 19 October 2026, follows while `:LWSLegacyChallenge` is on (the default), for clients that still read it. `error` is omitted when no credentials were presented (RFC 6750: there is no failure to describe). The `401` also carries the `lws#storage` `Link`, lws10-core's discovery link. |
 | `Cache-Control` | `public, max-age=60` on the description; `private, no-cache` on authorized responses; `no-store` on errors. |
 | `Content-Range` / `Accept-Ranges` | `bytes …/…` on `206`, `bytes */size` on `416`; `Accept-Ranges: bytes` on data resources. |
 | `Last-Modified` | On data resources. |

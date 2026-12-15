@@ -10,6 +10,7 @@ import com.ebremer.lws.config.LwsStorageConfig;
 import com.ebremer.lws.http.Problem;
 import com.ebremer.lws.notify.Notifications;
 import com.ebremer.lws.odrl.Odrl;
+import com.ebremer.lws.odrl.OdrlJson;
 import com.ebremer.lws.odrl.OdrlPolicyStore;
 import com.ebremer.lws.odrl.OdrlProfile;
 import com.ebremer.lws.store.LwsStore;
@@ -17,6 +18,7 @@ import com.ebremer.lws.store.ResourceRegistry;
 import com.ebremer.lws.vocab.ACP;
 import com.ebremer.lws.vocab.LWS;
 import com.ebremer.lws.vocab.LWSX;
+import com.ebremer.lws.vocab.ODRL;
 import jakarta.json.Json;
 import jakarta.json.JsonArray;
 import jakarta.json.JsonArrayBuilder;
@@ -89,6 +91,20 @@ import org.slf4j.LoggerFactory;
  * </ul>
  * Either way it is untouched by a replacement of {@code {target}.acr}, so a grant survives the owner
  * editing the resource's own policy, and revoking the grant removes exactly what it installed.
+ *
+ * <p><strong>Two shapes of access item.</strong> Since w3c/lws-protocol#324 (15 December 2026) each item
+ * in {@code access} is an ODRL policy of the LWS ODRL access profile: a {@code Request} in an access
+ * request, an {@code Agreement} in a grant, with its {@code profile}, its {@code permission}s
+ * (each with {@code action}, {@code assignee}, a {@code target} that is a single Storage Resource or an
+ * {@code AssetCollection} of a container, refinements and constraints, and in a grant an
+ * {@code assigner}), and the document's {@code @context} naming both {@code https://www.w3.org/ns/lws/v1}
+ * and {@code https://www.w3.org/ns/lws/odrl/v1}. Such an item is read by {@link OdrlJson}, the reader
+ * of the storage's own ODRL policies, and a grant's is installed as it stands under ODRL, or translated
+ * under ACP: a single resource to an ACR node governing it alone, a collection to one governing its
+ * container and, through {@code acp:memberAccessControl}, everything within it, each refinement a
+ * constraint node asked of the member. The 3 December shape — an {@code AccessPolicy} with
+ * {@code action}, {@code assignee}, and a {@code target} matcher with {@code value}s — is still
+ * accepted, for the clients written against it.
  */
 public final class AccessSharing {
 
@@ -193,7 +209,25 @@ public final class AccessSharing {
         }
         requireType(doc, "AccessRequest");
         requireContext(doc);
-        requireDataModel(doc, "an access request");
+        if (odrlShape(doc)) {
+            // Each item is an ODRL Request of the profile (lws10-odrl-profile, #324). Its assignee is
+            // the agent asking, or everyone: the profile's security considerations encourage a server
+            // to check that an access request's assignee is associated with the authenticated
+            // identity of the requesting agent, and a request made out to somebody else would let one
+            // agent put another's name to a request they never made.
+            requireEnvelope(doc, "an access request");
+            requireOdrlContext(doc);
+            for (Odrl.Policy policy : odrlPolicies(doc, false)) {
+                for (Odrl.Rule rule : policy.rules()) {
+                    if (!rule.assignee().equals(agent.cidUrl()) && !OdrlProfile.PUBLIC.equals(rule.assignee())) {
+                        throw Problem.forbidden("an agent requests access for itself (or for everyone), "
+                                + "not for " + rule.assignee());
+                    }
+                }
+            }
+        } else {
+            requireDataModel(doc, "an access request");
+        }
         String id = UUID.randomUUID().toString();
         store.write(() -> {
             Model g = graph();
@@ -221,6 +255,9 @@ public final class AccessSharing {
         }
         requireType(doc, "AccessGrant");
         requireContext(doc);
+        if (odrlShape(doc)) {
+            return createOdrlGrant(agent, authz, doc);
+        }
         requireDataModel(doc, "an access grant");
         List<Policy> policies = parsePolicies(doc);   // validates + fails closed on constraints
 
@@ -283,6 +320,106 @@ public final class AccessSharing {
         return grantUri;
     }
 
+    /**
+     * Create a grant whose access items are ODRL {@code Agreement}s of the profile (#324), installing
+     * what they grant. Only an agent with Control over every target may — over the resource a single
+     * target names, over the container an asset collection's {@code source} names — which, as for the
+     * earlier shape, is no new capability: that agent could write the same policy into the target's
+     * own policy resource.
+     */
+    private String createOdrlGrant(AgentContext agent, AccessEngine authz, JsonObject doc) {
+        requireEnvelope(doc, "an access grant");
+        requireOdrlContext(doc);
+        List<Odrl.Policy> policies = odrlPolicies(doc, true);
+        // Under ACP each permission and target becomes an ACR node; translated before anything is
+        // checked or written, so one this storage cannot express in ACP is refused whole.
+        List<List<Policy>> acpPolicies = new ArrayList<>();
+        if (language != AccessControl.ODRL) {
+            for (Odrl.Policy p : policies) {
+                List<Policy> nodes = new ArrayList<>();
+                for (Odrl.Rule rule : p.rules()) {
+                    for (Odrl.Target target : rule.targets()) {
+                        nodes.add(acpPolicy(rule, target, inboxOf(doc)));
+                    }
+                }
+                acpPolicies.add(nodes);
+            }
+        }
+
+        store.read(() -> {
+            ResourceRegistry reg = new ResourceRegistry(store, cfg);
+            for (Odrl.Policy p : policies) {
+                for (Odrl.Rule rule : p.rules()) {
+                    for (Odrl.Target target : rule.targets()) {
+                        String uri = targetUri(target);
+                        if (!authz.allows(agent, uri, Operation.CONTROL)) {
+                            throw Problem.forbidden("only an agent with Control over " + uri
+                                    + " may grant access to it");
+                        }
+                        requireCreatable(reg, rule, target);
+                    }
+                }
+            }
+        });
+
+        String id = UUID.randomUUID().toString();
+        store.write(() -> {
+            Model g = graph();
+            AccessEngine now = language.engine(store);
+            List<String> installed = new ArrayList<>();
+            int n = 0;
+            for (int i = 0; i < policies.size(); i++) {
+                Odrl.Policy p = policies.get(i);
+                for (Odrl.Rule rule : p.rules()) {
+                    for (Odrl.Target target : rule.targets()) {
+                        if (!now.allows(agent, targetUri(target), Operation.CONTROL)) {
+                            throw Problem.forbidden("only an agent with Control over " + targetUri(target)
+                                    + " may grant access to it");
+                        }
+                    }
+                }
+                if (language == AccessControl.ODRL) {
+                    // The Agreement as granted, under an identifier of this grant's own, so that
+                    // revoking it removes exactly this and nothing a client named.
+                    String uid = GRANT_POLICY_NS + id + "-" + n++;
+                    OdrlPolicyStore.install(store, new Odrl.Policy(uid, Set.of(ODRL.Agreement.getURI()),
+                            ODRL.LWS_PROFILE, p.conflict(), p.rules()));
+                    installed.add(uid);
+                } else {
+                    for (Policy node : acpPolicies.get(i)) {
+                        installed.add(installPolicy(store.acp(), id, n++, node.targets().get(0), node));
+                    }
+                }
+            }
+            Resource s = node(true, id);
+            g.add(s, RDF.type, cls("AccessGrant"));
+            g.add(s, LWSX.isGrant, ResourceFactory.createTypedLiteral(true));
+            g.add(s, LWSX.document, g.createLiteral(doc.toString()));
+            g.add(s, LWSX.ownedBy, res(agent.cidUrl()));
+            g.add(s, LWSX.storage, res(cfg.storageRootUri()));
+            g.add(s, LWSX.seq, typedLong(new ResourceRegistry(store, cfg).nextSeq()));
+            installed.forEach(uri -> g.add(s, LWSX.grantedPolicy, res(uri)));
+            store.bumpAcpEpoch();
+        });
+        String grantUri = cfg.accessGrantsUri() + "/" + id;
+        LOG.info("access grant {} by {} installed {} ODRL access polic{}", id, agent.cidUrl(),
+                policies.size(), policies.size() == 1 ? "y" : "ies");
+
+        // SHOULD (lws10-access): tell each assignee they were granted access, at the grant's inbox.
+        String inbox = inboxOf(doc);
+        if (inbox != null) {
+            for (Odrl.Policy p : policies) {
+                for (Odrl.Rule rule : p.rules()) {
+                    if (!OdrlProfile.PUBLIC.equals(rule.assignee())) {
+                        notify.notifyInbox(inbox, grantNotification(grantUri, rule.assignee(),
+                                rule.targets().stream().map(AccessSharing::targetUri).toList()));
+                    }
+                }
+            }
+        }
+        return grantUri;
+    }
+
     /** The notification posted to an assignee's inbox on grant creation (an ActivityStreams Announce). */
     private JsonObject grantNotification(String grantUri, String assignee, List<String> targets) {
         JsonArrayBuilder tgt = Json.createArrayBuilder();
@@ -338,6 +475,10 @@ public final class AccessSharing {
         acp.add(acr, RDF.type, ACP.AccessControlResource);
         acp.add(acr, ACP.resource, res(target));
         acp.add(acr, ACP.accessControl, ac);
+        // An asset collection's: the container and everything within it (lws10-odrl-profile, #324).
+        if (p.members()) {
+            acp.add(acr, ACP.memberAccessControl, ac);
+        }
 
         // A time-boxed grant records its window on the ACR node; AcpEngine skips the node — and so
         // this policy — outside it, which is how the dateTime constraint is actually enforced.
@@ -441,7 +582,7 @@ public final class AccessSharing {
             if (!g.contains(s, LWSX.storage, res(cfg.storageRootUri()))) {
                 continue;
             }
-            if (controller || (me != null && maySee(g, s, me, grants))) {
+            if (controller || (me != null && maySee(g, s, me, grants, agent.clientId()))) {
                 out.add(new Ref(idOf(s, grants), seqOf(g, s)));
             }
         }
@@ -449,34 +590,81 @@ public final class AccessSharing {
         return out;
     }
 
-    private boolean maySee(Model g, Resource s, Resource me, boolean grant) {
+    private boolean maySee(Model g, Resource s, Resource me, boolean grant, String client) {
         if (g.contains(s, LWSX.ownedBy, me)) {
             return true;   // your own request, or a grant you issued
         }
-        // A grant made out to you: parse the document's assignees.
-        return grant && assignees(g, s).contains(me.getURI());
+        // A grant made out to you, by a permission whose client constraint, if any, admits the client
+        // you are using: "When an access grant includes a client constraint, it is advisable for a
+        // server to filter that grant from responses to requests made by other clients"
+        // (lws10-odrl-profile, Privacy Considerations).
+        return grant && madeOutTo(g, s, me.getURI(), client);
     }
 
-    private Set<String> assignees(Model g, Resource s) {
+    /** Whether a stored grant has a permission for {@code agent} that {@code client} may see it by. */
+    private static boolean madeOutTo(Model g, Resource s, String agent, String client) {
         Statement doc = g.getProperty(s, LWSX.document);
         if (doc == null) {
-            return Set.of();
+            return false;
         }
-        Set<String> out = new HashSet<>();
         try (var r = Json.createReader(new java.io.StringReader(doc.getString()))) {
             JsonArray access = r.readObject().getJsonArray("access");
-            if (access != null) {
-                for (JsonValue v : access) {
-                    String a = v.asJsonObject().getString("assignee", null);
-                    if (a != null) {
-                        out.add(a);
+            if (access == null) {
+                return false;
+            }
+            for (JsonValue v : access) {
+                JsonObject item = v.asJsonObject();
+                if (item.containsKey("permission")) {
+                    for (Odrl.Rule rule : OdrlJson.parse(item, null).rules()) {
+                        if (rule.assignee().equals(agent) && admitsClient(rule.constraints(), client)) {
+                            return true;
+                        }
                     }
+                } else if (agent.equals(item.getString("assignee", null))
+                        && admitsLegacyClient(item.getJsonArray("constraint"), client)) {
+                    return true;
                 }
             }
         } catch (RuntimeException e) {
             // A stored document that will not parse is nobody's to see by assignee.
         }
-        return out;
+        return false;
+    }
+
+    /** Whether a permission's client constraints, if it has any, admit {@code client}. */
+    private static boolean admitsClient(List<Odrl.Constraint> constraints, String client) {
+        for (Odrl.Constraint c : constraints) {
+            if (c instanceof Odrl.Atomic a && OdrlProfile.CLIENT.equals(a.leftOperand())) {
+                Set<String> values = new HashSet<>();
+                a.values().forEach(v -> values.add(v.text()));
+                boolean in = client != null && values.contains(client);
+                String op = a.operator();
+                boolean ok = op.equals(ODRL.neq.getURI()) || op.equals(ODRL.isNoneOf.getURI()) ? !in : in;
+                if (!ok) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    /** The same, for an item of the 3 December shape. */
+    private static boolean admitsLegacyClient(JsonArray constraints, String client) {
+        if (constraints == null) {
+            return true;
+        }
+        for (JsonValue cv : constraints) {
+            JsonObject c = cv.asJsonObject();
+            if ("client".equals(c.getString("leftOperand", null))) {
+                JsonValue right = c.get("rightOperand");
+                List<JsonValue> values = right.getValueType() == JsonValue.ValueType.ARRAY
+                        ? right.asJsonArray() : List.of(right);
+                if (client == null || values.stream().noneMatch(v -> client.equals(asStringOrNull(v)))) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     /**
@@ -493,7 +681,7 @@ public final class AccessSharing {
             return true;
         }
         Resource me = agent.isAuthenticated() ? res(agent.cidUrl()) : null;
-        return me != null && maySee(g, s, me, grant);
+        return me != null && maySee(g, s, me, grant, agent.clientId());
     }
 
     /** The stored document. Assumes the caller established the agent may see it, and a read txn. */
@@ -581,7 +769,7 @@ public final class AccessSharing {
     /** @param matcher which Storage Resources this policy's targets are declared to be */
     private record Policy(Set<AccessMode> modes, Set<String> actions, boolean publicAgent, String assignee, String client,
             List<String> targets, TargetMatcher matcher,
-            String notBefore, String notAfter, String inbox, List<Constraint> constraints) {
+            String notBefore, String notAfter, String inbox, List<Constraint> constraints, boolean members) {
     }
 
     /** A constraint the ACP engine checks per request: its leftOperand and the values it accepts. */
@@ -738,7 +926,7 @@ public final class AccessSharing {
             }
         }
         return new Policy(modes, actionTerms, publicAgent, assignee, client, targets, matcherKind,
-                notBefore, notAfter, inbox, List.copyOf(checked));
+                notBefore, notAfter, inbox, List.copyOf(checked), false);
     }
 
     /**
@@ -831,6 +1019,30 @@ public final class AccessSharing {
      * getJsonObject and fail with a ClassCastException -- a 500.)
      */
     private void requireDataModel(JsonObject doc, String what) {
+        requireEnvelope(doc, what);
+        for (JsonValue v : doc.getJsonArray("access")) {
+            JsonObject ap = v.asJsonObject();
+            if (!hasType(ap.get("type"), "AccessPolicy")) {
+                throw Problem.badRequest("an access policy's \"type\" must include \"AccessPolicy\"");
+            }
+            if (ap.get("action") == null) {
+                throw Problem.badRequest("an access policy requires an \"action\"");
+            }
+            if (ap.get("assignee") == null) {
+                throw Problem.badRequest("an access policy requires an \"assignee\"");
+            }
+            if (ap.get("target") != null && ap.get("target").getValueType() != JsonValue.ValueType.OBJECT) {
+                throw Problem.badRequest("an access policy's \"target\" must be an object");
+            }
+        }
+    }
+
+    /**
+     * What every access request and grant needs, whatever the shape of its items (lws10-access): the
+     * {@code storage}, REQUIRED and naming this storage; an {@code inbox}, if present, a URI; and
+     * {@code access}, REQUIRED, a collection of one or more objects.
+     */
+    private void requireEnvelope(JsonObject doc, String what) {
         JsonValue storage = doc.get("storage");
         if (storage == null || storage.getValueType() != JsonValue.ValueType.STRING) {
             throw Problem.badRequest(what + " requires a \"storage\" naming the storage");
@@ -850,20 +1062,259 @@ public final class AccessSharing {
             if (v.getValueType() != JsonValue.ValueType.OBJECT) {
                 throw Problem.badRequest("each \"access\" entry must be an object");
             }
-            JsonObject ap = v.asJsonObject();
-            if (!hasType(ap.get("type"), "AccessPolicy")) {
-                throw Problem.badRequest("an access policy's \"type\" must include \"AccessPolicy\"");
-            }
-            if (ap.get("action") == null) {
-                throw Problem.badRequest("an access policy requires an \"action\"");
-            }
-            if (ap.get("assignee") == null) {
-                throw Problem.badRequest("an access policy requires an \"assignee\"");
-            }
-            if (ap.get("target") != null && ap.get("target").getValueType() != JsonValue.ValueType.OBJECT) {
-                throw Problem.badRequest("an access policy's \"target\" must be an object");
+        }
+    }
+
+    // --- The ODRL access profile (lws10-odrl-profile, since 15 December 2026) ------
+
+    /**
+     * Whether a document's access items are ODRL policies (#324) rather than the 3 December shape's
+     * {@code AccessPolicy} objects: an item that carries {@code permission} or is typed
+     * {@code Request} or {@code Agreement} is one. A document mixing the two is refused by whichever
+     * reader takes it.
+     */
+    private static boolean odrlShape(JsonObject doc) {
+        JsonValue access = doc.get("access");
+        if (access == null || access.getValueType() != JsonValue.ValueType.ARRAY) {
+            return false;
+        }
+        for (JsonValue v : access.asJsonArray()) {
+            if (v.getValueType() == JsonValue.ValueType.OBJECT
+                    && (v.asJsonObject().containsKey("permission")
+                            || hasOdrlType(v.asJsonObject().get("type"), "Request")
+                            || hasOdrlType(v.asJsonObject().get("type"), "Agreement"))) {
+                return true;
             }
         }
+        return false;
+    }
+
+    /** True if a type value includes {@code wanted}, as the term or the ODRL IRI. */
+    private static boolean hasOdrlType(JsonValue type, String wanted) {
+        if (type == null) {
+            return false;
+        }
+        List<JsonValue> values = type.getValueType() == JsonValue.ValueType.ARRAY
+                ? type.asJsonArray() : List.of(type);
+        for (JsonValue t : values) {
+            String v = asStringOrNull(t);
+            if (wanted.equals(v) || (ODRL.NS + wanted).equals(v)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * "An access request or access grant whose access policies use this profile MUST include an
+     * {@code @context} property whose value includes both {@code https://www.w3.org/ns/lws/v1} and
+     * {@code https://www.w3.org/ns/lws/odrl/v1}" (lws10-odrl-profile, JSON-LD Context).
+     */
+    private static void requireOdrlContext(JsonObject doc) {
+        JsonValue ctx = doc.get("@context");
+        List<JsonValue> values = ctx.getValueType() == JsonValue.ValueType.ARRAY ? ctx.asJsonArray() : List.of(ctx);
+        Set<String> named = new HashSet<>();
+        values.forEach(v -> {
+            String s = asStringOrNull(v);
+            if (s != null) {
+                named.add(s);
+            }
+        });
+        if (!named.contains(LWS.CONTEXT) || !named.contains(ODRL.LWS_ODRL_CONTEXT)) {
+            throw Problem.badRequest("the @context of a document whose access policies use the LWS ODRL "
+                    + "access profile includes both " + LWS.CONTEXT + " and " + ODRL.LWS_ODRL_CONTEXT);
+        }
+    }
+
+    /**
+     * The access items of a request or grant, read as ODRL policies of the profile and held to it
+     * (lws10-odrl-profile, #324): each typed {@code Request} (in a request) or {@code Agreement} (in a
+     * grant), naming the profile, with one or more permissions and no other rule — the profile
+     * describes access requested or granted, which a prohibition is not — each permission's actions
+     * among {@code read}, {@code modify}, {@code create} and {@code delete}, its targets within this
+     * storage, and, in a grant, an {@code assigner} on every one ("REQUIRED on every permission, as
+     * required for the ODRL Agreement class"). Everything else {@link OdrlJson} reads — a key it does
+     * not know, an operand or operator outside the profile — is refused, never dropped.
+     */
+    private List<Odrl.Policy> odrlPolicies(JsonObject doc, boolean grant) {
+        String what = grant ? "an access grant's" : "an access request's";
+        List<Odrl.Policy> out = new ArrayList<>();
+        for (JsonValue v : doc.getJsonArray("access")) {
+            JsonObject item = v.asJsonObject();
+            if (item.containsKey("prohibition")) {
+                throw Problem.unprocessable("the access profile describes the access requested or granted "
+                        + "with permissions; " + what + " policy has no prohibition");
+            }
+            Odrl.Policy p = OdrlJson.parse(item, null);
+            String needed = grant ? ODRL.Agreement.getURI() : ODRL.Request.getURI();
+            if (!p.types().contains(needed)) {
+                throw Problem.badRequest(what + " policy's type MUST include " + (grant ? "Agreement" : "Request"));
+            }
+            if (p.profile() == null) {
+                throw Problem.badRequest(what + " policy names its profile, " + ODRL.LWS_PROFILE);
+            }
+            OdrlProfile.validateTerms(p);
+            if (p.rules().isEmpty()) {
+                throw Problem.badRequest(what + " policy has one or more permissions");
+            }
+            for (Odrl.Rule rule : p.rules()) {
+                for (String action : rule.actions()) {
+                    if (!PROFILE_ACTIONS.contains(action)) {
+                        throw Problem.unprocessable(what + " permissions name read, modify, create or "
+                                + "delete, not " + action);
+                    }
+                }
+                if (grant && rule.assigner() == null) {
+                    throw Problem.badRequest("an assigner is REQUIRED on every permission of an Agreement");
+                }
+                for (Odrl.Target target : rule.targets()) {
+                    String uri = targetUri(target);
+                    if (!uri.equals(cfg.storageRootUri()) && !uri.startsWith(cfg.baseUri() + "/")) {
+                        throw Problem.unprocessable("target " + uri + " is not a resource of this storage");
+                    }
+                }
+            }
+            out.add(p);
+        }
+        return out;
+    }
+
+    /** The four actions of the profile, by IRI. */
+    private static final Set<String> PROFILE_ACTIONS = Set.of(
+            OdrlProfile.READ, OdrlProfile.MODIFY, OdrlProfile.CREATE, OdrlProfile.DELETE);
+
+    /** The resource a target names: a single resource, or an asset collection's container. */
+    private static String targetUri(Odrl.Target target) {
+        return switch (target) {
+            case Odrl.Asset a -> a.uri();
+            case Odrl.Collection c -> c.source();
+        };
+    }
+
+    /**
+     * "For the create action ... When the target is a single Storage Resource, it MUST identify a
+     * container"; and an asset collection's {@code source} is "the URI of the container". Checked
+     * against the store after the Control check, so an agent learns nothing of a resource it does not
+     * control.
+     */
+    private static void requireCreatable(ResourceRegistry reg, Odrl.Rule rule, Odrl.Target target) {
+        boolean needsContainer = target instanceof Odrl.Collection
+                || rule.actions().contains(OdrlProfile.CREATE);
+        if (!needsContainer) {
+            return;
+        }
+        var found = reg.find(targetUri(target));
+        if (found.isEmpty()) {
+            throw Problem.notFound("no such resource: " + targetUri(target));
+        }
+        if (!found.get().isContainer()) {
+            throw Problem.unprocessable(targetUri(target) + " is not a container, which "
+                    + (target instanceof Odrl.Collection ? "an asset collection's source" : "a create target")
+                    + " must be");
+        }
+    }
+
+    /**
+     * One permission and target of an ODRL grant as ACP can express it: an ACR node governing the
+     * target (and, for an asset collection, everything within its container), its actions as modes, its
+     * assignee as the matcher's agent, a lone {@code client eq} as an {@code acp:client} matcher, the
+     * {@code dateTime} bounds as the node's validity window, and every other constraint, and every
+     * refinement, as a constraint node {@code AcpEngine} asks of the resource each request is on.
+     * Whatever ACP cannot express — a logical constraint, an operator other than {@code eq} and
+     * {@code isAnyOf} (or the orderings of {@code dateTime}) — is refused, since a grant installed
+     * without it would grant more than it says.
+     */
+    private Policy acpPolicy(Odrl.Rule rule, Odrl.Target target, String inbox) {
+        EnumSet<AccessMode> modes = EnumSet.noneOf(AccessMode.class);
+        Set<String> actions = new java.util.LinkedHashSet<>();
+        for (String a : rule.actions()) {
+            if (a.equals(OdrlProfile.READ)) {
+                modes.add(AccessMode.READ);
+                actions.add("read");
+            } else if (a.equals(OdrlProfile.CREATE)) {
+                modes.add(AccessMode.APPEND);
+                actions.add("create");
+            } else {
+                modes.add(AccessMode.WRITE);
+                actions.add(a.equals(OdrlProfile.MODIFY) ? "modify" : "delete");
+            }
+        }
+        String client = null;
+        String notBefore = null;
+        String notAfter = null;
+        List<Constraint> checked = new ArrayList<>();
+        for (Odrl.Constraint c : rule.constraints()) {
+            if (!(c instanceof Odrl.Atomic a)) {
+                throw Problem.unprocessable("this storage speaks ACP, which cannot express a logical "
+                        + "constraint; it will not install a grant it could not honour");
+            }
+            if (a.leftOperand().equals(OdrlProfile.DATE_TIME)) {
+                java.time.Instant at = parseDateTime(a.values().get(0).text());
+                String op = a.operator();
+                if (op.equals(ODRL.lteq.getURI()) || op.equals(ODRL.lt.getURI())) {
+                    if (notAfter == null || at.isBefore(java.time.Instant.parse(notAfter))) {
+                        notAfter = at.toString();
+                    }
+                } else if (op.equals(ODRL.gteq.getURI()) || op.equals(ODRL.gt.getURI())) {
+                    if (notBefore == null || at.isAfter(java.time.Instant.parse(notBefore))) {
+                        notBefore = at.toString();
+                    }
+                } else {
+                    throw Problem.unprocessable("under ACP a dateTime constraint is lteq/lt (valid until) "
+                            + "or gteq/gt (valid from)");
+                }
+                continue;
+            }
+            List<String> values = acpValues(a, "constraint");
+            String left = leftTerm(a.leftOperand());
+            if (left.equals("client") && a.operator().equals(ODRL.eq.getURI()) && client == null) {
+                client = values.get(0);
+            } else {
+                checked.add(new Constraint(left, values));
+            }
+        }
+        boolean members = false;
+        if (target instanceof Odrl.Collection collection) {
+            members = true;
+            for (Odrl.Constraint r : collection.refinements()) {
+                if (!(r instanceof Odrl.Atomic a)) {
+                    throw Problem.unprocessable("this storage speaks ACP, which cannot express a logical "
+                            + "refinement; it will not install a grant it could not honour");
+                }
+                checked.add(new Constraint(leftTerm(a.leftOperand()), acpValues(a, "refinement")));
+            }
+        }
+        boolean publicAgent = OdrlProfile.PUBLIC.equals(rule.assignee());
+        return new Policy(modes, actions, publicAgent, rule.assignee(), client, List.of(targetUri(target)),
+                TargetMatcher.ANY, notBefore, notAfter, inbox, List.copyOf(checked), members);
+    }
+
+    /** A constraint's or refinement's values as ACP checks them: {@code eq} or {@code isAnyOf} only. */
+    private static List<String> acpValues(Odrl.Atomic a, String what) {
+        if (!a.operator().equals(ODRL.eq.getURI()) && !a.operator().equals(ODRL.isAnyOf.getURI())) {
+            throw Problem.unprocessable("this storage speaks ACP, where a " + leftTerm(a.leftOperand()) + " "
+                    + what + " is eq or isAnyOf; it will not install a grant it could not honour");
+        }
+        List<String> out = new ArrayList<>();
+        for (Odrl.Value v : a.values()) {
+            out.add(a.leftOperand().equals(OdrlProfile.FORMAT)
+                    ? ResourceAttributes.mediaTypeEssence(v.text()) : v.text());
+        }
+        return out;
+    }
+
+    /** The term AcpEngine's constraint nodes name a left operand by. */
+    private static String leftTerm(String leftOperand) {
+        if (leftOperand.equals(OdrlProfile.CLIENT)) {
+            return "client";
+        }
+        if (leftOperand.equals(OdrlProfile.FORMAT)) {
+            return "format";
+        }
+        if (leftOperand.equals(OdrlProfile.TYPE)) {
+            return "type";
+        }
+        return "purpose";   // never satisfied, as the profile's purpose has no way to be stated
     }
 
     /** The document's inbox, or null when it has none; one that is not a URI is refused. */

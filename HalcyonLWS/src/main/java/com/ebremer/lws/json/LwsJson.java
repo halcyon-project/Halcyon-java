@@ -89,9 +89,9 @@ public final class LwsJson {
                         .add("subscriptionType", Json.createArrayBuilder()
                                 .add("WebhookSubscription")))
                 // The DataSharingService (lws10-access §4): ODRL access requests and grants. Both
-                // carry conformsTo for the ODRL access profile (lws10-odrl-profile), whose
-                // constraint operands this storage understands —
-                // though it will only install a grant carrying constraints it can actually enforce.
+                // carry conformsTo for the ODRL access profile, by its URL since #324
+                // (https://www.w3.org/TR/lws10-odrl-profile/) — though this storage will only install
+                // a grant carrying constraints it can actually enforce.
                 .add(Json.createObjectBuilder()
                         .add("type", "AccessRequestService")
                         .add("serviceEndpoint", cfg.accessRequestsUri())

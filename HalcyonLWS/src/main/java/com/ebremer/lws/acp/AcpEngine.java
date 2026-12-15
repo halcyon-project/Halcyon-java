@@ -268,7 +268,8 @@ public final class AcpEngine implements AccessEngine {
      *       container's is {@code application/ld+json}, its representation being JSON-LD in the LWS
      *       profile (w3c/lws-protocol#307), or {@code application/lws+json}, the earlier drafts'
      *       name for it, so that a constraint written for them still holds;</li>
-     *   <li>{@code type}: the LWS type its {@code rel="type"} link names is one of the values;</li>
+     *   <li>{@code type}: one of the types its {@code rel="type"} links name — its LWS type, and the
+     *       types declared for it — is one of the values;</li>
      *   <li>{@code client}: the requesting client is one of the values;</li>
      *   <li>{@code purpose}, or anything else: never. The draft does not say how a request states
      *       its purpose, so none can show it meets one, and granting anyway would over-grant.</li>
@@ -283,9 +284,16 @@ public final class AcpEngine implements AccessEngine {
             Set<String> values = new HashSet<>();
             acp.listObjectsOfProperty(cn.asResource(), LWSX.allowedValue)
                     .forEach(v -> values.add(v.isLiteral() ? v.asLiteral().getString() : v.toString()));
+            if (left != null && "type".equals(left.getString())) {
+                // The type URLs in the resource's Link headers: its LWS class and its declared types
+                // (lws10-odrl-profile, Refinements, as OdrlEngine reads them); any one will do.
+                if (java.util.Collections.disjoint(values, ResourceAttributes.types(store, target.getURI()))) {
+                    return false;
+                }
+                continue;
+            }
             String actual = left == null ? null : switch (left.getString()) {
                 case "format" -> ResourceAttributes.format(store, target.getURI());
-                case "type" -> resourceType(target);
                 case "client" -> ctx.clientId();
                 default -> null;
             };
@@ -300,15 +308,6 @@ public final class AcpEngine implements AccessEngine {
     }
 
     /** The LWS type a resource's {@code rel="type"} link names. */
-    private String resourceType(Resource target) {
-        Model g = store.raw().getNamedModel(target.getURI());
-        if (g.contains(target, org.apache.jena.vocabulary.RDF.type, LWS.Container)) {
-            return LWS.Container.getURI();
-        }
-        return g.contains(target, org.apache.jena.vocabulary.RDF.type, LWS.DataResource)
-                ? LWS.DataResource.getURI() : null;
-    }
-
     private static java.time.Instant parseInstant(String lexical) {
         try {
             return java.time.OffsetDateTime.parse(lexical).toInstant();
