@@ -25,7 +25,7 @@ non-standard `QUERY` method reaches it). Recognized methods are `GET`, `HEAD`, `
 
 ## Endpoints
 
-Auxiliary resources use a reserved `.`-prefix (or `.meta`/`.acr` suffix). A client discovers them from
+Auxiliary resources use a reserved `.`-prefix (or `.meta`/`.acr`/`.desc` suffix). A client discovers them from
 `Link` headers, never by constructing names — the slug sanitizer guarantees a client-created resource
 can never collide with one.
 
@@ -33,7 +33,8 @@ can never collide with one.
 |---|---|---|
 | `{root}` and any container | `GET HEAD OPTIONS POST DELETE` | Container: listing, create-child, delete |
 | any data resource | `GET HEAD OPTIONS PUT PATCH DELETE` | Read, replace, patch, delete (`PATCH` only on JSON) |
-| `{resource}.meta` | `GET HEAD OPTIONS PATCH` | RFC 9264 linkset (`application/linkset+json`); changing its `up` moves the resource |
+| `{resource}.meta` | `GET HEAD OPTIONS PATCH` | RFC 9264 linkset (`application/linkset+json`): every link a read of the resource carries; changing its `up` moves the resource |
+| `{resource}.desc` | `GET HEAD OPTIONS PUT` | Auxiliary description resource (lws10-core Metadata, #323): RDF a client attaches to the resource, `text/turtle` (also N-Triples, JSON-LD); reached by `describedby` |
 | `{resource}.acr` | `GET HEAD OPTIONS PUT` | The resource's own access control policy: an ODRL policy (`application/ld+json` or `text/turtle`) by default, an ACP access control resource (`text/turtle`) under `:LWSAccessControl "acp"`; requires control |
 | `{root}` with no `Accept`, a wildcard, `application/cid` or `application/lws+cid` | `GET HEAD` | Storage description; **public, no auth**. Naming a container format (`application/ld+json`, `lws+json`, `json`, `text/turtle`, `application/n-triples`, `application/n-quads`, `application/trig`, with or without a `profile`) reads the root container instead |
 | `/.description` | `GET HEAD OPTIONS` | The same description at a stable path; **public, no auth** |
@@ -118,7 +119,9 @@ see below.
 - On `/W3ClwsSlash`, `Slug` supplies the URI segment (a UUID is minted if omitted); on `/W3Clws`, `Slug`
   is ignored.
 - Success: **`201 Created`** with `Location`, `ETag`, and `Link` headers (`up`, `type`, `linkset`,
-  `acl`, storage description).
+  `describedby`, `acl`). Its other `Link` headers become its first user-defined links (an `anchor`
+  parameter anchors one elsewhere; server-managed relations, `describedby` included, are skipped), and
+  its `rel="type"` links its declared types.
 - `405` if the target is not a container. Authorization is re-checked with a fresh engine **inside** the
   commit transaction, so a race cannot let an unauthorized create through.
 
@@ -156,18 +159,26 @@ Both are advertised in `Accept-Patch`, JSON Patch first.
   stored bytes that are not valid JSON → `409`. Success `204` + `ETag`.
 - **On a linkset (`{resource}.meta`):** same media-type rule. The precondition is evaluated first, so a
   stale `If-Match` → `412` whatever the body. A **JSON Patch** applies to the document a GET returns,
-  whose one link context object, `/linkset/0`, is the resource's own: `[{"op": "add", "path":
-  "/linkset/0/license", "value": [{"href": "…"}]}]` adds a license, and `remove` takes it away. What
-  it leaves must be a linkset document for this resource (otherwise `422`), its server-managed
-  relations unchanged (otherwise `403`); every other relation in it becomes the resource's
-  user-managed links. A failed operation → `409`, a malformed one → `400`. A **merge patch** may be the
-  relation map (`{"license": [{"href": "…"}]}`) or the RFC 9264 document a GET returns
-  (`{"linkset": [{"anchor": "{resource}", "license": [...]}]}`); either way it merges one relation at a
-  time and `null` removes one. A document entry for another anchor → `422`. Setting a server-managed
-  relation (e.g. `type`) → `403`, except that the document form may echo one unchanged. Link target
-  attributes other than `href` are not kept. An unconditional patch applies to the linkset as it
-  stands, inside the write transaction. Success `204` + `ETag`. The one server-managed relation a patch
-  may change is `up`, and changing it **moves** the resource — next section.
+  whose first link context object, `/linkset/0`, is the resource's own: `[{"op": "add", "path":
+  "/linkset/0/license", "value": [{"href": "…"}]}]` adds a license, and `remove` takes it away;
+  `{"op": "add", "path": "/linkset/-", "value": {"anchor": "{some URI}", "author": [...]}}` adds links
+  anchored elsewhere, which #323 allows. What it leaves must be a linkset document whose every context
+  object names its `anchor` (otherwise `422`), with the resource's server-managed links unchanged
+  (otherwise `403`) but for `type` (below) and `up` (a move); every other link in it becomes the
+  resource's user-defined links. A failed operation → `409`, a malformed one → `400`. A **merge patch**
+  may be the relation map (`{"license": [{"href": "…"}]}`, links anchored at the resource) or the RFC
+  9264 document a GET returns (`{"linkset": [{"anchor": "…", "license": [...]}]}`, any anchor); either
+  way it merges one relation at a time and `null` removes one. Setting a read-only relation (`linkset`,
+  `describedby`, the storage link, `acl`) or any server-managed relation under another anchor → `403`,
+  except that the document form may echo one unchanged. **`type`** lists the resource's LWS class and
+  then its declared types, which are the client's: a patch may add or remove those (an absolute IRI
+  outside the LWS and LDP namespaces), but not drop the class or add a class the server assigns (`403`).
+  A relation that is none (RFC 8288: a registered name, folded to lower case, or an absolute URI) →
+  `422`, and so is a result whose user-defined links and declared types would take more than 4 KiB of
+  `Link` headers, which every read carries. Relative anchors and `href`s resolve against the linkset's
+  URI. Link target attributes other than `href` are not kept. An unconditional patch applies to the
+  linkset as it stands, inside the write transaction. Success `204` + `ETag`. Changing `up` **moves** the
+  resource — next section.
 
 ### Moving a resource
 
@@ -255,12 +266,31 @@ keeps no per-search state. A page link this server did not seal, or one it no lo
 
 ### `{resource}.meta` — linkset (RFC 9264)
 
-`GET` returns `application/linkset+json` describing the resource's links; `PATCH` (JSON Patch over
-that document, or a merge patch as a relation map or as the document itself) edits the
-client-managed relations. Server-managed
-relations cannot be set (`403`) — except `up`, whose change is a [move](#moving-a-resource) — and sending one back unchanged in the document form is allowed. `Accept-Patch` and `Allow`
-are advertised. Single representation — an `Accept` that does not admit `application/linkset+json` →
-`406`.
+`GET` returns `application/linkset+json`: the resource's links, one link context object per anchor,
+each naming its `anchor`, the resource's own first. Since #323 that object holds exactly one `linkset`
+link (the linkset itself, `type="application/linkset+json"`), one `describedby` (the description
+resource, `type="text/turtle"`) and one storage link, its `type` (the LWS class, then the declared
+types), its `up` (none on the storage root) and `acl`; and then the client's links, anchored there or
+elsewhere. **Every link of it is a `Link` header of a `GET` or `HEAD` of the resource** (one anchored
+elsewhere with an `anchor` parameter). `PATCH` (JSON Patch over that document, or a merge patch as a
+relation map or as the document itself) edits the client's links and declared types. Read-only
+relations cannot be set (`403`) — `up` may change, and that is a [move](#moving-a-resource) — and sending
+one back unchanged in the document form is allowed. `Accept-Patch` and `Allow` are advertised. Single
+representation — an `Accept` that does not admit `application/linkset+json` → `406`. The linkset lives and
+dies with its resource.
+
+### `{resource}.desc` — auxiliary description resource
+
+RDF a client attaches to the resource (lws10-core Metadata, #323), reached by its `describedby` link.
+Every container and data resource has one, empty until written, removed with the resource and moved
+with it. `GET`/`HEAD` require **read** on the resource and return `text/turtle` by default, or
+`application/n-triples` or `application/ld+json` when asked (each its own `ETag`; any other `Accept` →
+`406`), with `Link: <{resource}>; rel="describes"`. `PUT` requires **write** on the resource and replaces
+it with a `text/turtle` or `application/n-triples` body (≤ 4 MiB; another type → `415`, one that does not
+parse → `400`, an empty one empties it); relative IRIs resolve against the description's own URI, so
+`<list.txt>` in `…/list.txt.desc` names the resource. A precondition is optional (`412` when it fails),
+compared with the tag of the representation the request's `Accept` selects. `DELETE` and `POST` → `405`.
+Success `204` + `ETag`.
 
 ### `{resource}.acr` — access-control resource
 
@@ -446,7 +476,7 @@ Two conveniences on top of the bearer contract, both deliberately narrow:
 | `201 Created` | POST create (resource/container); access request/grant create |
 | `204 No Content` | PUT, PATCH (a move that kept the identifier included), DELETE; OPTIONS |
 | `206 Partial Content` | satisfiable `Range` on a data resource |
-| `301 Moved Permanently` | GET/HEAD of a URI a moved resource (or its `.meta`/`.acr`) had on the disk mirror, to an agent that may read it now; `Location` = the new URI |
+| `301 Moved Permanently` | GET/HEAD of a URI a moved resource (or its `.meta`/`.acr`/`.desc`) had on the disk mirror, to an agent that may read it now; `Location` = the new URI |
 | `304 Not Modified` | `If-None-Match`/`If-Modified-Since` matched |
 | `400 Bad Request` | malformed body / filter / IRI; missing `Content-Type` on QUERY |
 | `401 Unauthorized` | no/invalid token where authentication is required (+ `WWW-Authenticate` with `resource_metadata`, and the `lws#storage` `Link`) |
@@ -477,7 +507,7 @@ All error bodies are `application/problem+json` (RFC 9457) with `Cache-Control: 
 | `Depth: infinity` | Enables recursive `DELETE`. |
 | `Range: bytes=…` | Partial `GET` of a data resource → `206`/`416`. A **multi-range** request (`bytes=0-3,8-11`) → `206 multipart/byteranges`; a malformed, over-long (>50), or amplifying range set falls back to the whole entity (a server MAY decline a `Range`). |
 | `Content-Type` | Body format; recorded as the resource's media type on `POST`/`PUT`. |
-| `Prefer: set-linkset` | Honored **only when `:LWSSetLinkset` is on**: a `PUT`/`PATCH` to a resource carrying `Link` headers updates the linkset atomically with the content (`PUT` replaces it, `PATCH` partially updates it), answered with `Preference-Applied: set-linkset`. A server-managed relation is `403`; no `Link` headers is a no-op. Off (the default) → the preference is ignored, which the spec permits. |
+| `Prefer: set-linkset` | Honored **only when `:LWSSetLinkset` is on**: a `PUT`/`PATCH` to a resource carrying `Link` headers updates the linkset atomically with the content (`PUT` replaces it, `PATCH` partially updates it), answered with `Preference-Applied: set-linkset`. A server-managed relation is `403`, except `type`, which names declared types; an `anchor` parameter anchors a link elsewhere; a relation that is none, or links past the 4 KiB budget, `422`; no `Link` headers is a no-op. Off (the default) → the preference is ignored, which the spec permits. |
 
 Other `Prefer` tokens are not honored (which the spec permits).
 
@@ -488,7 +518,7 @@ Other `Prefer` tokens are not honored (which the spec permits).
 | `ETag` | Strong tags everywhere. Data resource = content digest; container = version counter, qualified by a digest of the members the caller may see when that is not all of them (a container too large to list exactly is qualified by the policy epoch instead), so a policy change elsewhere leaves it alone; each page derived; each RDF variant carries its own marker (`-ttl`, `-nt`, `-nq`, `-trig`) while the three JSON labels share the document's tag, with or without the profile; linkset and ACR have independent tags. |
 | `Location` | On `201` creates and the `200` subscription create; on a `301` from a moved resource's previous URI. |
 | `Content-Location` | On the `200` of a move that renamed the resource: the new `.meta`. |
-| `Link` | rels: `https://www.w3.org/ns/lws#storage` (→ the canonical storage URI, on every GET/HEAD and on the 401), `type` (→ Container/DataResource), `linkset` (→ `{uri}.meta`), `acl` (→ `{uri}.acr`), `up` (→ parent), `describes`, and pagination `first`/`prev`/`next`/`last`. |
+| `Link` | rels: `https://www.w3.org/ns/lws#storage` (→ the canonical storage URI, on every GET/HEAD and on the 401), `type` (→ Container/DataResource, then each declared type), `linkset` (→ `{uri}.meta`), `describedby` (→ `{uri}.desc`), `acl` (→ `{uri}.acr`), `up` (→ parent), `describes`, and pagination `first`/`prev`/`next`/`last`. A GET/HEAD of a container or data resource also carries every user-defined link of its linkset, one anchored elsewhere with `anchor="…"`. IRIs are sent in ASCII form, a character no URI may hold (a space in a mirrored file's name) percent-encoded. |
 | `Vary` | `Authorization` on every authorized response; `Accept` added for negotiated resources (containers and the listings that are containers, the type index and search pages, linkset, ACR). Emitted exactly once per path, including on `304`. |
 | `Accept-Patch` | `application/json-patch+json, application/merge-patch+json` on JSON resources and linksets. |
 | `Accept-Query` | `application/lws-query+json` on Type Search `OPTIONS`, its `415`s, and the `405` a `GET`/`POST` of the bare endpoint gets. Query **formats** only — which link relations are indexed stays unobservable, so the filter interface cannot become a discovery oracle. |
@@ -555,6 +585,8 @@ Other `Prefer` tokens are not honored (which the spec permits).
   `application/lws+cid`); a request naming one of a container's formats, and not a CID type, gets the
   root container.
 - **Linksets** — single representation `application/linkset+json`; else `406`.
+- **Description resources** — `text/turtle` (the default), `application/n-triples` or `application/ld+json`,
+  by q-value; never in a profile; else `406`.
 - **ACRs** — single representation `text/turtle`; else `406`.
 - **Data-resource content** — no negotiation; served as the stored media type (it is opaque bytes, not
   an RDF document to reserialize).

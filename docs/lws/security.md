@@ -287,9 +287,9 @@ language names them its own way:
 
 | Operation | HTTP | ODRL action | ACP mode |
 |---|---|---|---|
-| read | GET / HEAD / list | `read` | `acl:Read` |
+| read | GET / HEAD / list; GET / HEAD of a resource's `.meta` or `.desc` | `read` | `acl:Read` |
 | create | POST into a container; the disk mirror's PUT of a new path (and each container made on the way) | `create` (`lws:create`) on the **container**, judged with the new resource | `acl:Append` on the container |
-| modify | PUT / PATCH of an existing resource; a linkset PATCH | `modify` | `acl:Write` |
+| modify | PUT / PATCH of an existing resource; a linkset PATCH; a PUT of its `.desc` | `modify` | `acl:Write` |
 | delete | DELETE (and every descendant, for `Depth: infinity`) | `delete` on the resource | `acl:Write` on the resource **and** `acl:Append` on its container |
 | control | GET / PUT `.acr` | `grantUse` | `acl:Control` |
 | move (PATCH `.meta` changing `up`) | delete of the resource (a container's whole subtree) **and** create in the destination, judged with the resource as it is | | |
@@ -539,7 +539,9 @@ fails the already-committed grant.
   `urn:lws:system` from the **raw** dataset — reading them through the secured wrapper would recurse
   forever. The wrapper (`LwsSecuredDatasetGraph`) unconditionally hides the internal graphs
   (`LWSX.INTERNAL_GRAPHS`) from `listGraphNodes()` and every `Node.ANY` scan, so a query cannot leak
-  policies or internal storage keys.
+  policies or internal storage keys. It hides the auxiliary description resources' graphs
+  (`urn:lws:description:{uri}`) the same way, whatever an evaluator says: a description is read through
+  its own URI, `{uri}.desc`, where it is authorized as its resource is.
 - Mutations run through the raw dataset after an explicit `AccessEngine` check; the secured dataset is used
   for the **read** path (Type Index / Type Search), where filtering by current authorization is exactly
   what the searchindex spec requires.

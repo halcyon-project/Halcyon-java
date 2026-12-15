@@ -70,7 +70,11 @@ a file into the folder and it appears as a resource within a second or two. See
 - Byte ranges on data resources (`206`/`416`)
 - JSON Patch, the patch format lws10-core requires, and JSON Merge Patch, on JSON resources and on linksets
 - Keyset pagination with opaque, HMAC-sealed cursors (`Link` headers only)
-- RFC 9264 linksets (`{resource}.meta`), access-control resources (`{resource}.acr`): an ODRL policy, or an ACP ACR
+- Metadata as lws10-core has it since 14 December 2026 (#323): RFC 9264 linksets (`{resource}.meta`), every
+  link of which a read of the resource carries as a `Link` header, with links anchored anywhere and the
+  client's `type` targets; and auxiliary description resources (`{resource}.desc`), RDF a client attaches
+  to a resource, as Turtle
+- Access-control resources (`{resource}.acr`): an ODRL policy, or an ACP ACR
 - Metadata enrichment from Halcyon's file readers (image dimensions, media type, …)
 - An embedded OAuth 2.0 authorization server: RFC 8414 metadata at
   `/.well-known/lws-configuration`, RFC 8693 token exchange, RFC 9068 `at+jwt` access tokens; each

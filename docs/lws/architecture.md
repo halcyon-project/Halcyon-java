@@ -95,13 +95,16 @@ first pass is **backgrounded** on the shared sweeper thread so a large mirror tr
 
 It adopts only a file **whose URI answers with the file itself** (`LwsStorageConfig.namesOwnResource`, the
 mirror's copy of `Target.resolve`'s routing, pinned to it by `NamesOwnResourceTest`). A file named like an
-auxiliary resource — `scan.svs.meta` or `scan.svs.acr`, say, a sidecar some archives keep beside each slide
+auxiliary resource — `scan.svs.meta`, `scan.svs.acr` or `scan.svs.desc`, say, a sidecar some archives keep beside each slide
 — or like a reserved endpoint at the storage root (`.description`, `.types/index`, `.iiif`, a member of
 `.notifications/subscriptions/`, …) stays on disk, **unpublished**: adopted, it would be listed in its
 container while its URI answered with the linkset of `scan.svs`, and its description would land in the
 named graph that *is* that linkset. The API never mints such names (`Slugs.sanitize`). An entry an older
 build already adopted for such a file is left registered — the file is still on disk, and de-registering
-it would drop the graph it shares with its primary's linkset.
+it would drop the graph it shares with its primary's linkset. (`.desc` joined the reserved suffixes with
+#323, so an entry an older build adopted for a `*.desc` file is now shadowed by the description resource
+of the name without it; the description itself lives in a graph of its own, `urn:lws:description:{uri}`,
+so the two never share one.)
 
 The first pass over an existing tree **reads every file in full** to hash its ETag (later passes only
 re-hash files whose size or mtime changed), one file at a time, before the file is reachable: plan for
@@ -117,7 +120,7 @@ second or two.
 Two traps the mirror model creates: a web container-DELETE **must remove the real directory** (else the
 reconcile re-adopts the empty dir as the container you just deleted), and PUT-create **validates the
 name against the filesystem** (`validateMirrorPath`: reserved device names, illegal characters, trailing
-dot/space, length, `.meta`/`.acr` suffix; a case-only clash on case-insensitive Windows is a 409) — POST
+dot/space, length, `.meta`/`.acr`/`.desc` suffix; a case-only clash on case-insensitive Windows is a 409) — POST
 needs none, since `SlugNaming` mints a legal name.
 
 ### Moving resources

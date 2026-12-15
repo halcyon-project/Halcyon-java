@@ -84,7 +84,7 @@ POST {site}/W3ClwsSlash/notes/  Slug: list.txt      -> 201  Location: {site}/W3C
 Slugs are sanitized even though disk traversal is impossible (blobs never take a slug-derived path):
 `/`, `\`, `..`, control characters, trailing dots/spaces, leading dots, and Windows device names
 (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`) are stripped or rejected, and a slug can
-never forge a `.meta`/`.acr` suffix or a reserved `.`-prefixed name.
+never forge a `.meta`/`.acr`/`.desc` suffix or a reserved `.`-prefixed name.
 
 ## S3-backed storages (HalcyonLWS-S3)
 
