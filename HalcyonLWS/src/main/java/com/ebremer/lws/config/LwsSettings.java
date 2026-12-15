@@ -337,8 +337,9 @@ public final class LwsSettings {
     }
 
     /**
-     * Whether a storage's {@code 401} challenge still carries {@code as_uri} and {@code realm} after
-     * {@code resource_metadata}.
+     * Whether a storage's {@code 401} challenge still carries {@code as_uri} after {@code realm} and
+     * {@code resource_metadata}, which the OAuth Profile requires ({@code realm} was a legacy parameter
+     * here too until w3c/lws-protocol#325 made it a MUST, on 15 December 2026).
      *
      * <p>From {@code :LWSLegacyChallenge}, default {@code true}. Since the drafts of 19 October 2026
      * (w3c/lws-protocol#256) a conforming challenge names the requested resource's protected resource

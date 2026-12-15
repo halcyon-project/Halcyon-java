@@ -218,12 +218,12 @@ public record LwsStorageConfig(
     }
 
     /**
-     * The storage's base URI, which identifies it to the authorization server: a
-     * token request's {@code resource} and an access token's {@code aud} name it
-     * either so or as the {@link #storageRootUri() storage URI}, with its trailing
-     * slash, that a 401's {@code Link} names. It is also the {@code realm} of the
-     * legacy challenge ({@code :LWSLegacyChallenge}), whose drafts had a client
-     * verify that the request URI is logically contained within it.
+     * The storage's realm URI (lws10-oauth, since w3c/lws-protocol#325): its base URI, the absolute
+     * URI that "identifies the protection space to which the requested resource belongs", sent as the
+     * {@code realm} of every 401 challenge. The authorization server maps a token request's
+     * {@code resource}, any URI within the storage, to it, and an access token for the storage is
+     * audience-restricted to it: its {@code aud} names it (or, as the drafts before #325 had it, the
+     * {@link #storageRootUri() storage URI} with its trailing slash).
      */
     public String realm() {
         return baseUri();

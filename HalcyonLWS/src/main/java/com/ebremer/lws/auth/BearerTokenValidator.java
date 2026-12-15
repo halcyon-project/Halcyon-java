@@ -81,19 +81,21 @@ public final class BearerTokenValidator {
     /**
      * The 401, which is how a client discovers where to get a token, without a single hardcoded URI.
      *
-     * <p>lws10-oauth §Authorization Server Discovery (since w3c/lws-protocol#256): the response "MUST
-     * send a {@code WWW-Authenticate} header field containing at least one conforming challenge. A
-     * conforming challenge MUST include the {@code resource_metadata} parameter defined in Section
-     * 5.1 of [RFC9728], whose value is the URL of the protected resource metadata document for the
-     * requested resource." It is that of the <em>request</em> — not of the storage root, nor of the
-     * resource a handler was deciding about — because a client discards metadata whose
-     * {@code resource} is not identical to the URL it requested; so the challenge is computed when the
-     * problem is written, from the request it answers ({@link #challenge(HttpServletRequest, String)}).
+     * <p>lws10-oauth §Authorization Server Discovery: the response "MUST send a {@code WWW-Authenticate}
+     * header field containing at least one conforming challenge", and since w3c/lws-protocol#325 (15
+     * December 2026) a conforming challenge MUST include two parameters. {@code realm} (RFC 9110
+     * §11.5), "an absolute URI that identifies the protection space to which the requested resource
+     * belongs": here the storage, by its base URI ({@link LwsStorageConfig#realm()}), the audience of
+     * every access token for it. And {@code resource_metadata} (RFC 9728 §5.1, since #256), "the URL of
+     * the protected resource metadata document for the requested resource": that of the
+     * <em>request</em> — not of the storage root, nor of the resource a handler was deciding about —
+     * because a client discards metadata whose {@code resource} is not identical to the URL it
+     * requested; so the challenge is computed when the problem is written, from the request it answers
+     * ({@link #challenge(HttpServletRequest, String)}).
      *
-     * <p>"The response MUST also include a {@code Link} header identifying the storage that contains
-     * the requested resource" — the URI the client then sends as the token request's
-     * {@code resource}, and whose storage description it reads to check that the storage root is on
-     * the origin it requested.
+     * <p>The {@code Link} to the storage stays: lws10-core's discovery link, which the OAuth Profile
+     * required on a 401 until #325, when the realm took over its part (the token request names the
+     * requested URL, and the authorization server maps it to the realm).
      *
      * <p>{@code error} is omitted when the request carried no credentials at all. RFC
      * 6750 is explicit: "If the request lacks any authentication information ... the
@@ -122,20 +124,21 @@ public final class BearerTokenValidator {
     }
 
     /**
-     * The {@code Bearer} challenge, {@code resource_metadata} first.
+     * The {@code Bearer} challenge: {@code realm}, then {@code resource_metadata}, as lws10-oauth's
+     * example has them.
      *
-     * <p>After it, while {@code :LWSLegacyChallenge} is on (the default), come the two parameters the
-     * drafts before 19 October 2026 required instead and the current one no longer mentions:
-     * {@code as_uri}, the issuer of the authorization server, and {@code realm}, the storage's base
-     * URI. lws10-core lets a challenge carry "other headers and parameters", and clients written
-     * against those drafts still look for them.
+     * <p>After them, while {@code :LWSLegacyChallenge} is on (the default), comes {@code as_uri}, the
+     * issuer of the authorization server, which the drafts before 19 October 2026 required and the
+     * current one does not mention. lws10-oauth lets a challenge carry "other headers and parameters",
+     * and clients written against those drafts still look for it. ({@code realm} was such a parameter
+     * too until #325 made it a MUST, with the same value.)
      */
     String challenge(String resourceMetadata, String error) {
         List<String> params = new ArrayList<>();
+        params.add(param("realm", cfg.realm()));
         params.add(param("resource_metadata", resourceMetadata));
         if (legacyChallenge) {
             params.add(param("as_uri", chain.authorizationServer()));
-            params.add(param("realm", cfg.realm()));
         }
         if (error != null && !error.isBlank()) {
             params.add(param("error", error));

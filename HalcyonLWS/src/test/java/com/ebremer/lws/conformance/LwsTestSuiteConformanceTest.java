@@ -1718,6 +1718,27 @@ class LwsTestSuiteConformanceTest {
         assertEquals("invalid_target", r.json().getString("error"));
     }
 
+    /**
+     * lws10-oauth since #325: a {@code resource} that does not belong to a realm the authorization
+     * server issues tokens for MUST be rejected with {@code invalid_target} — here, URIs that only look
+     * as if they were within the storage — and that is decided before the credential is read.
+     */
+    @Test
+    void aResourceOutsideEveryRealmIsAnInvalidTarget() throws Exception {
+        for (String resource : List.of(SITE + "/alice-other/x", SITE + "/alice/../bob/x",
+                SITE + "/alice/x#fragment", "https://unknown.example/alice/x")) {
+            String form = "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Atoken-exchange"
+                    + "&resource=" + enc(resource)
+                    + "&subject_token_type=urn%3Aietf%3Aparams%3Aoauth%3Atoken-type%3Aid_token"
+                    + "&subject_token=eyJ0eXAiOiJKV1QiLCJhbGciOiJFUzI1NiJ9.e30.c2ln";
+            Res r = send("POST", AuthorizationServerSettings.TOKEN_PATH, null,
+                    Map.of("Content-Type", "application/x-www-form-urlencoded"),
+                    form.getBytes(StandardCharsets.UTF_8));
+            assertEquals(400, r.status(), resource);
+            assertEquals("invalid_target", r.json().getString("error"), resource);
+        }
+    }
+
     /** {@code authz-expired-token-rejected}. */
     @Test
     void authzExpiredTokenRejected() throws Exception {
@@ -1809,13 +1830,13 @@ class LwsTestSuiteConformanceTest {
     }
 
     /**
-     * Discovery end to end, as Touchstone's harness and a conforming client do it: an anonymous
-     * request is refused; the {@code Link} of the 401 names the storage, which is the token request's
-     * {@code resource}; the challenge's {@code resource_metadata} names the authorization server,
-     * whose RFC 8414 metadata names the token endpoint; a self-issued did:key credential (the CID
-     * suite, which needs nothing reachable) is exchanged there; the token's {@code aud} includes the
-     * storage as the client named it; and the storage accepts it — the agent owns nothing, so it may
-     * be refused, but never as unauthenticated.
+     * Discovery end to end, as lws10-oauth has it since w3c/lws-protocol#325 (15 December 2026): an
+     * anonymous request is refused; its challenge names the {@code realm} and the
+     * {@code resource_metadata}, which names the authorization server, whose RFC 8414 metadata names
+     * the token endpoint; a self-issued did:key credential (the CID suite, which needs nothing
+     * reachable) is exchanged there with the requested URI as the {@code resource}; the token's
+     * {@code aud} includes the realm, which the client "MUST verify"; and the storage accepts it — the
+     * agent owns nothing, so it may be refused, but never as unauthenticated.
      */
     @Test
     void aClientDiscoversTheAuthorizationServerFromA401AndGetsATokenTheStorageAccepts()
@@ -1824,10 +1845,11 @@ class LwsTestSuiteConformanceTest {
 
         Res refused = send("GET", "/alice/private/", null, Map.of("Accept", LWS_JSON), null);
         assertEquals(401, refused.status());
-        String resource = refused.link(REL_STORAGE).orElseThrow().target();
-        assertEquals(STORAGE, resource);
-        String metadataUrl = authParams(refused.header("WWW-Authenticate").orElseThrow().substring(7))
-                .get("resource_metadata");
+        String resource = SITE + "/alice/private/";
+        Map<String, String> challenge = authParams(refused.header("WWW-Authenticate").orElseThrow().substring(7));
+        String realm = challenge.get("realm");
+        assertEquals(cfg.realm(), realm);
+        String metadataUrl = challenge.get("resource_metadata");
         String issuer = send("GET", local(metadataUrl), null, Map.of("Accept", "application/json"), null)
                 .json().getJsonArray("authorization_servers").getString(0);
         // RFC 8414 §3.1: the well-known suffix goes between the issuer's host and its path.
@@ -1863,10 +1885,14 @@ class LwsTestSuiteConformanceTest {
         JsonValue aud = claims.get("aud");
         List<String> audiences = aud instanceof JsonArray a ? strings(a)
                 : List.of(((JsonString) aud).getString());
-        assertTrue(audiences.contains(resource), "aud MUST include the resource requested: " + aud);
+        assertTrue(audiences.contains(realm), "aud MUST include the realm URI of the 401: " + aud);
 
         Res r = send("GET", "/alice/private/", token, Map.of("Accept", LWS_JSON), null);
         assertTrue(r.status() == 403 || r.status() == 404, r.status() + " " + r.text());
+
+        // The token is good for the realm, not just the resource named: a sibling resource accepts it.
+        Res sibling = send("GET", "/alice/", token, Map.of("Accept", LWS_JSON), null);
+        assertTrue(sibling.status() != 401, sibling.status() + " " + sibling.text());
     }
 
     // --- Assertions ---------------------------------------------------------
@@ -1889,9 +1915,9 @@ class LwsTestSuiteConformanceTest {
         String requested = SITE + path;
         String metadataUrl = p.get("resource_metadata");
         assertEquals(SITE + ProtectedResourceMetadataServlet.PATH + path, metadataUrl, challenge);
-        assertEquals(List.of("resource_metadata", "as_uri", "realm"),
+        assertEquals(List.of("realm", "resource_metadata", "as_uri"),
                 p.keySet().stream().filter(k -> !k.equals("error")).toList(),
-                "resource_metadata first: " + challenge);
+                "realm and resource_metadata, then the legacy as_uri: " + challenge);
         URI m = URI.create(metadataUrl);
         URI q = URI.create(requested);
         assertEquals(q.getScheme() + "://" + q.getRawAuthority(), m.getScheme() + "://" + m.getRawAuthority(),
@@ -1899,8 +1925,10 @@ class LwsTestSuiteConformanceTest {
         assertEquals(error, p.get("error"), challenge);
         assertEquals(as.settings().issuer(), p.get("as_uri"));
         String realm = p.get("realm");
+        assertEquals(cfg.realm(), realm, "#325: the realm URI of the requested resource, its storage's");
+        assertTrue(URI.create(realm).isAbsolute(), "the realm MUST be an absolute URI");
         assertTrue((requested + "/").startsWith(realm.endsWith("/") ? realm : realm + "/"),
-                "the request URI is logically contained within the legacy realm: " + challenge);
+                "the request URI is within the realm: " + challenge);
         assertEquals(STORAGE, r.link(REL_STORAGE).orElseThrow().target(),
                 "the 401 MUST also link the storage");
 
