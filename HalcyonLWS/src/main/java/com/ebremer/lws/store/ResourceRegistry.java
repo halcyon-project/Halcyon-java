@@ -473,6 +473,23 @@ public final class ResourceRegistry {
         touchAncestors(uri);
     }
 
+    /**
+     * The types declared for a resource with {@code Link: <T>; rel="type"} on create or PUT, or set by
+     * a patch of its linkset, sorted: the client's targets of its {@code type} link, beside its LWS
+     * class (lws10-core, Metadata). Assumes a transaction.
+     */
+    public List<String> declaredTypes(String uri) {
+        List<String> out = new ArrayList<>();
+        for (org.apache.jena.rdf.model.RDFNode n : store.system().listObjectsOfProperty(res(uri),
+                LWSX.declaredType).toList()) {
+            if (n.isURIResource()) {
+                out.add(n.asResource().getURI());
+            }
+        }
+        java.util.Collections.sort(out);
+        return out;
+    }
+
     /** Add types discovered by the file readers, leaving the structural type alone. */
     public void addDiscoveredTypes(String uri, Model discovered) {
         Model g = ds().getNamedModel(uri);
