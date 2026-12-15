@@ -60,6 +60,11 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import org.apache.jena.rdf.model.Model;
+import org.apache.jena.rdf.model.ModelFactory;
+import org.apache.jena.rdf.model.ResourceFactory;
+import org.apache.jena.riot.Lang;
+import org.apache.jena.riot.RDFParser;
 import org.apache.jena.sparql.core.DatasetGraph;
 import org.apache.jena.sparql.util.IsoMatcher;
 import org.eclipse.jetty.ee11.servlet.ServletContextHandler;
@@ -690,13 +695,16 @@ class LwsTestSuiteConformanceTest {
     /**
      * lws10-core 9.2: a POST's Link headers provide the new resource's initial user-managed
      * metadata, which the Type Search then reads like a PATCHed link (Touchstone
-     * type-search-relation-from-link-header). Server-managed relations are skipped, not honoured.
+     * type-search-relation-from-link-header). Server-managed relations are skipped, not honoured:
+     * since w3c/lws-protocol#323 that includes {@code describedby}, whose target is the resource's
+     * own description resource.
      */
     @Test
     void aPostsLinkHeadersBecomeItsLinkset() throws Exception {
         givenContainer("/alice/notes/", true);
         Res created = send("POST", "/alice/notes/", owner(), Map.of("Content-Type", "text/plain",
-                "Link", "<https://shapes.example/S>; rel=\"describedby\", "
+                "Link", "<https://licenses.example/cc0>; rel=\"license\", "
+                        + "<https://shapes.example/S>; rel=\"describedby\", "
                         + "<https://elsewhere.example/acl>; rel=\"acl\", "
                         + "<https://elsewhere.example/>; rel=\"up\""),
                 SHOPPING_LIST.getBytes(StandardCharsets.UTF_8));
@@ -704,10 +712,341 @@ class LwsTestSuiteConformanceTest {
         String meta = created.link("linkset").orElseThrow().target().substring(SITE.length());
         JsonObject ctx = send("GET", meta, owner(), Map.of("Accept", LINKSET_JSON), null).json()
                 .getJsonArray("linkset").getJsonObject(0);
-        assertEquals("https://shapes.example/S",
+        assertEquals("https://licenses.example/cc0",
+                ctx.getJsonArray("license").getJsonObject(0).getString("href"));
+        assertEquals(created.location() + ".desc",
                 ctx.getJsonArray("describedby").getJsonObject(0).getString("href"));
-        assertFalse(ctx.toString().contains("elsewhere.example"),
-                "acl and up are server-managed: " + ctx);
+        assertEquals(1, ctx.getJsonArray("describedby").size(), ctx.toString());
+        assertFalse(ctx.toString().contains("elsewhere.example") || ctx.toString().contains("shapes.example"),
+                "acl, up and describedby are server-managed: " + ctx);
+    }
+
+    // --- Metadata: the linkset resource (w3c/lws-protocol#323) -----------------
+
+    private static List<String> hrefs(JsonObject context, String rel) {
+        return context.containsKey(rel)
+                ? context.getJsonArray(rel).stream().map(t -> t.asJsonObject().getString("href")).toList()
+                : List.of();
+    }
+
+    private static Res patchLinkset(String path, String contentType, String body) throws Exception {
+        return send("PATCH", path, owner(), Map.of("Content-Type", contentType),
+                body.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** Every link of a linkset document, as "anchor rel target". */
+    private static Set<String> linksOf(JsonObject linkset) {
+        Set<String> out = new HashSet<>();
+        for (JsonValue v : linkset.getJsonArray("linkset")) {
+            JsonObject context = v.asJsonObject();
+            String anchor = context.getString("anchor");
+            context.forEach((rel, targets) -> {
+                if (!"anchor".equals(rel)) {
+                    targets.asJsonArray().forEach(t -> out.add(anchor + " " + rel + " "
+                            + t.asJsonObject().getString("href")));
+                }
+            });
+        }
+        return out;
+    }
+
+    /**
+     * lws10-core, Metadata (14 December 2026): "The following restricted links relation types MUST
+     * have exactly one link in every linkset resource, with the primary resource as their anchor":
+     * {@code linkset}, the linkset itself; {@code describedby}, the description resource; the storage
+     * link. {@code up} is the parent, which the storage root's linkset "MUST NOT contain", and
+     * {@code type} the LWS class. Every link context object names its anchor.
+     */
+    @Test
+    void everyLinksetHoldsItsServerManagedLinksOnce() throws Exception {
+        givenContainer("/alice/meta/", false);
+        givenDataResource("/alice/meta/one.txt", SHOPPING_LIST, false);
+        for (String[] c : new String[][] {{"/alice/", null, "Container"},
+                {"/alice/meta/", "/alice/", "Container"}, {"/alice/meta/one.txt", "/alice/meta/", "DataResource"}}) {
+            Res r = send("GET", c[0] + ".meta", owner(), Map.of("Accept", LINKSET_JSON), null);
+            assertEquals(200, r.status(), c[0]);
+            JsonArray contexts = r.json().getJsonArray("linkset");
+            contexts.forEach(v -> assertTrue(v.asJsonObject().containsKey("anchor"), "an explicit anchor"));
+            JsonObject own = contexts.getJsonObject(0);
+            assertEquals(SITE + c[0], own.getString("anchor"));
+            assertEquals(List.of(SITE + c[0] + ".meta"), hrefs(own, "linkset"), c[0]);
+            assertEquals(List.of(SITE + c[0] + ".desc"), hrefs(own, "describedby"), c[0]);
+            assertEquals(List.of(STORAGE), hrefs(own, REL_STORAGE), c[0]);
+            assertEquals(LWS + c[2], hrefs(own, "type").get(0), c[0]);
+            assertEquals(c[1] == null ? List.of() : List.of(SITE + c[1]), hrefs(own, "up"), c[0]);
+        }
+    }
+
+    /**
+     * "All responses MUST include all the links described in the associated linkset resource, as HTTP
+     * Link headers": the client's links as well as the server's, a link anchored elsewhere with its
+     * anchor, and the types declared for the resource. Every link of the linkset is a Link header of
+     * a GET and of a HEAD.
+     */
+    @Test
+    void aReadCarriesEveryLinkOfItsLinkset() throws Exception {
+        givenContainer("/alice/meta/", false);
+        givenDataResource("/alice/meta/linked.txt", SHOPPING_LIST, false);
+        String uri = SITE + "/alice/meta/linked.txt";
+        Res patched = patchLinkset("/alice/meta/linked.txt.meta", JSON_PATCH, "["
+                + "{\"op\": \"add\", \"path\": \"/linkset/0/license\","
+                + " \"value\": [{\"href\": \"https://creativecommons.org/licenses/by/4.0/\"}]},"
+                + "{\"op\": \"add\", \"path\": \"/linkset/0/type/-\", \"value\": {\"href\": \"https://schema.org/Dataset\"}},"
+                + "{\"op\": \"add\", \"path\": \"/linkset/-\", \"value\": {\"anchor\": \"" + uri + "#milk\","
+                + " \"author\": [{\"href\": \"https://id.example/alice\"}]}}]");
+        assertEquals(204, patched.status(), patched.text());
+
+        Set<String> inLinkset = linksOf(send("GET", "/alice/meta/linked.txt.meta", owner(),
+                Map.of("Accept", LINKSET_JSON), null).json());
+        assertTrue(inLinkset.containsAll(Set.of(uri + " license https://creativecommons.org/licenses/by/4.0/",
+                uri + " type https://schema.org/Dataset", uri + "#milk author https://id.example/alice")), inLinkset.toString());
+        for (String method : List.of("GET", "HEAD")) {
+            Res r = send(method, "/alice/meta/linked.txt", owner(), Map.of(), null);
+            assertEquals(200, r.status());
+            Set<String> inHeaders = new HashSet<>();
+            for (Link l : parseLinks(r.headers().allValues("Link"), r.uri())) {
+                String anchor = l.params().containsKey("anchor") ? l.param("anchor") : uri;
+                inHeaders.add(anchor + " " + l.rel() + " " + l.target());
+            }
+            Set<String> missing = new HashSet<>(inLinkset);
+            missing.removeAll(inHeaders);
+            assertTrue(missing.isEmpty(), method + " misses " + missing + " of " + r.headers().allValues("Link"));
+            assertEquals(1, r.links("describedby").size());
+            assertEquals(1, r.links("linkset").size());
+        }
+    }
+
+    /**
+     * {@code type} "MUST have one target which is" the LWS class, and "MAY have additional targets,
+     * managed by clients": the types declared on create, which a patch of the linkset adds and removes
+     * as well, and which the container listing shows. Removing the class, or adding a class the
+     * server assigns, is refused.
+     */
+    @Test
+    void aClientManagesItsTypesButNotTheLwsClass() throws Exception {
+        givenContainer("/alice/meta/", false);
+        givenAbsent("/alice/meta/typed.txt");
+        Res created = send("POST", "/alice/meta/", owner(), Map.of("Slug", "typed.txt",
+                "Content-Type", "text/plain", "Link", "<https://schema.org/Dataset>; rel=\"type\""),
+                SHOPPING_LIST.getBytes(StandardCharsets.UTF_8));
+        assertEquals(201, created.status(), created.text());
+        String meta = "/alice/meta/typed.txt.meta";
+        JsonObject own = send("GET", meta, owner(), Map.of("Accept", LINKSET_JSON), null).json()
+                .getJsonArray("linkset").getJsonObject(0);
+        assertEquals(List.of(LWS + "DataResource", "https://schema.org/Dataset"), hrefs(own, "type"));
+        String etag = send("HEAD", meta, owner(), Map.of(), null).header("ETag").orElseThrow();
+
+        Res added = patchLinkset(meta, "application/merge-patch+json", "{\"type\": [{\"href\": \""
+                + LWS + "DataResource\"}, {\"href\": \"https://schema.org/Dataset\"}, {\"href\": \"https://schema.org/Book\"}]}");
+        assertEquals(204, added.status(), added.text());
+        assertNotEquals(etag, added.header("ETag").orElseThrow());
+        Res r = send("HEAD", "/alice/meta/typed.txt", owner(), Map.of(), null);
+        assertEquals(Set.of(LWS + "DataResource", "https://schema.org/Dataset", "https://schema.org/Book"),
+                Set.copyOf(r.links("type").stream().map(Link::target).toList()));
+        JsonObject listed = send("GET", "/alice/meta/", owner(), Map.of("Accept", LWS_JSON), null).json()
+                .getJsonArray("items").stream().map(JsonValue::asJsonObject)
+                .filter(i -> created.location().equals(i.getString("id"))).findFirst().orElseThrow();
+        assertTrue(listed.toString().contains("https://schema.org/Book"), listed.toString());
+
+        assertEquals(403, patchLinkset(meta, JSON_PATCH,
+                "[{\"op\": \"remove\", \"path\": \"/linkset/0/type/0\"}]").status(), "the class stays");
+        assertEquals(403, patchLinkset(meta, "application/merge-patch+json", "{\"type\": [{\"href\": \""
+                + LWS + "DataResource\"}, {\"href\": \"" + LWS + "Container\"}]}").status());
+        Res removed = patchLinkset(meta, JSON_PATCH, "[{\"op\": \"replace\", \"path\": \"/linkset/0/type\","
+                + " \"value\": [{\"href\": \"" + LWS + "DataResource\"}]}]");
+        assertEquals(204, removed.status(), removed.text());
+        assertEquals(List.of(LWS + "DataResource"), send("HEAD", "/alice/meta/typed.txt", owner(), Map.of(), null)
+                .links("type").stream().map(Link::target).toList());
+    }
+
+    /**
+     * Read-only links "can not be modified by clients. Any attempt by a client to modify them is an
+     * error and MUST be rejected": wherever the link is anchored, and whatever the case of its relation
+     * type ({@code describedBy} is how lws10-core spells {@code describedby}). A relation that is none
+     * is refused, and so is a linkset no read could carry in its headers; neither changes anything.
+     */
+    @Test
+    void aLinksetRefusesWhatIsNoLinkAndWhatNoReadCouldCarry() throws Exception {
+        givenContainer("/alice/meta/", false);
+        givenDataResource("/alice/meta/bounded.txt", SHOPPING_LIST, false);
+        String meta = "/alice/meta/bounded.txt.meta";
+        String etag = send("HEAD", meta, owner(), Map.of(), null).header("ETag").orElseThrow();
+
+        assertEquals(422, patchLinkset(meta, "application/merge-patch+json",
+                "{\"not a relation\": [{\"href\": \"https://x.example/\"}]}").status());
+        assertEquals(403, patchLinkset(meta, "application/merge-patch+json",
+                "{\"describedBy\": [{\"href\": \"https://shapes.example/S\"}]}").status());
+        assertEquals(403, patchLinkset(meta, JSON_PATCH, "[{\"op\": \"add\", \"path\": \"/linkset/-\","
+                + " \"value\": {\"anchor\": \"" + STORAGE + "\", \"linkset\": [{\"href\": \"" + STORAGE + "x.meta\"}]}}]")
+                .status(), "a server-managed relation anchored elsewhere");
+
+        StringBuilder many = new StringBuilder("{\"related\": [");
+        for (int i = 0; i < 60; i++) {
+            many.append(i == 0 ? "" : ",").append("{\"href\": \"https://example.org/related/")
+                    .append("x".repeat(60)).append(i).append("\"}");
+        }
+        Res big = patchLinkset(meta, "application/merge-patch+json", many.append("]}").toString());
+        assertEquals(422, big.status(), big.text());
+
+        assertEquals(etag, send("HEAD", meta, owner(), Map.of(), null).header("ETag").orElseThrow(),
+                "nothing refused changed the linkset");
+        Res read = send("GET", "/alice/meta/bounded.txt", owner(), Map.of(), null);
+        assertEquals(200, read.status());
+        assertTrue(read.links("related").isEmpty());
+    }
+
+    // --- Metadata: the auxiliary description resource (w3c/lws-protocol#323) --
+
+    private static final String DCT = "http://purl.org/dc/terms/";
+
+    /**
+     * lws10-core, Metadata (14 December 2026): every container and data resource has an auxiliary
+     * description resource, created with it and "available as text/turtle", which its linkset names
+     * with a read-only {@code describedby} link, and so does a GET of the resource.
+     */
+    @Test
+    void everyResourceHasAnAuxiliaryDescriptionResource() throws Exception {
+        givenContainer("/alice/described/", false);
+        givenDataResource("/alice/described/list.txt", SHOPPING_LIST, false);
+        for (String path : List.of("/alice/", "/alice/described/", "/alice/described/list.txt")) {
+            String uri = SITE + path;
+            Res r = send("GET", path, owner(), Map.of("Accept", path.endsWith("/") ? LWS_JSON : "*/*"), null);
+            assertEquals(200, r.status(), path);
+            Link d = r.link("describedby").orElseThrow(() -> new AssertionError("no describedby: " + path));
+            assertEquals(uri + ".desc", d.target());
+            assertEquals("text/turtle", d.param("type"));
+
+            Res desc = send("GET", path + ".desc", owner(), Map.of(), null);
+            assertEquals(200, desc.status(), path + ": " + desc.text());
+            assertEquals("text/turtle", desc.mediaType(), "Turtle when nothing else is asked for");
+            assertTrue(desc.header("ETag").isPresent(), "ETag on GET");
+            assertEquals(uri, desc.link("describes").orElseThrow().target());
+
+            JsonObject ctx = send("GET", path + ".meta", owner(), Map.of("Accept", LINKSET_JSON), null)
+                    .json().getJsonArray("linkset").getJsonObject(0);
+            assertEquals(uri, ctx.getString("anchor"));
+            assertEquals(uri + ".desc", ctx.getJsonArray("describedby").getJsonObject(0).getString("href"));
+        }
+    }
+
+    /**
+     * A client replaces the description with Turtle, whose relative IRIs resolve against the
+     * description's own URI, and reads it back as Turtle, N-Triples or JSON-LD, each with its own
+     * entity tag. A stale If-Match is 412.
+     */
+    @Test
+    void aDescriptionIsWrittenAsTurtleAndReadInAnySyntax() throws Exception {
+        givenContainer("/alice/described/", false);
+        givenDataResource("/alice/described/report.txt", SHOPPING_LIST, false);
+        String path = "/alice/described/report.txt.desc";
+        String before = send("GET", path, owner(), Map.of(), null).header("ETag").orElseThrow();
+        byte[] ttl = ("@prefix dct: <" + DCT + "> .\n"
+                + "<report.txt> dct:title \"Weekly report\" ; dct:subject <https://example.org/groceries> .\n")
+                .getBytes(StandardCharsets.UTF_8);
+
+        Res put = send("PUT", path, owner(), Map.of("Content-Type", "text/turtle", "If-Match", before), ttl);
+        assertEquals(204, put.status(), put.text());
+        String now = put.header("ETag").orElseThrow();
+        assertNotEquals(before, now);
+        assertEquals(412, send("PUT", path, owner(),
+                Map.of("Content-Type", "text/turtle", "If-Match", before), ttl).status());
+
+        Res turtle = send("GET", path, owner(), Map.of("Accept", "text/turtle"), null);
+        assertEquals(now, turtle.header("ETag").orElseThrow());
+        Model expected = rdf(turtle.text(), Lang.TURTLE, SITE + path);
+        assertTrue(expected.contains(ResourceFactory.createResource(SITE + "/alice/described/report.txt"),
+                ResourceFactory.createProperty(DCT + "title"), "Weekly report"),
+                "<report.txt> named the resource the description describes: " + turtle.text());
+        assertEquals(304, send("GET", path, owner(),
+                Map.of("Accept", "text/turtle", "If-None-Match", now), null).status());
+
+        Set<String> tags = new HashSet<>(Set.of(now));
+        for (String[] syntax : new String[][] {{"application/n-triples", "N-TRIPLES"},
+                {"application/ld+json", "JSON-LD"}}) {
+            Res r = send("GET", path, owner(), Map.of("Accept", syntax[0]), null);
+            assertEquals(200, r.status(), syntax[0]);
+            assertEquals(syntax[0], r.mediaType());
+            assertTrue(tags.add(r.header("ETag").orElseThrow()), "each syntax has its own entity tag");
+            assertTrue(rdf(r.text(), org.apache.jena.riot.RDFLanguages.nameToLang(syntax[1]), SITE + path)
+                    .isIsomorphicWith(expected), syntax[0] + ": " + r.text());
+        }
+        assertEquals(406, send("GET", path, owner(), Map.of("Accept", "application/json"), null).status());
+        assertEquals(204, send("PUT", path, owner(), Map.of("Content-Type", "application/n-triples"),
+                new byte[0]).status(), "an empty body empties it");
+        assertEquals(0, rdf(send("GET", path, owner(), Map.of(), null).text(), Lang.TURTLE, SITE + path).size());
+    }
+
+    /**
+     * It is written only as RDF and only as its resource is: a body that does not parse is 400, a
+     * syntax it does not take 415, and it is neither deleted nor posted to on its own. An agent that
+     * holds nothing on the resource learns nothing of it, and a resource that is not there has none.
+     */
+    @Test
+    void aDescriptionIsWrittenOnlyAsRdfAndOnlyAsItsResourceIs() throws Exception {
+        givenContainer("/alice/described/", false);
+        givenDataResource("/alice/described/private.txt", SHOPPING_LIST, false);
+        String path = "/alice/described/private.txt.desc";
+        byte[] title = ("<private.txt> <" + DCT + "title> \"t\" .").getBytes(StandardCharsets.UTF_8);
+
+        assertEquals(400, send("PUT", path, owner(), Map.of("Content-Type", "text/turtle"),
+                "<a> <b> .".getBytes(StandardCharsets.UTF_8)).status());
+        assertEquals(415, send("PUT", path, owner(), Map.of("Content-Type", "application/ld+json"),
+                "{}".getBytes(StandardCharsets.UTF_8)).status());
+        Res delete = send("DELETE", path, owner(), Map.of(), null);
+        assertEquals(405, delete.status());
+        assertEquals("OPTIONS, HEAD, GET, PUT", delete.header("Allow").orElseThrow());
+        assertEquals(405, send("POST", path, owner(), Map.of("Content-Type", "text/turtle"), title).status());
+        assertEquals("OPTIONS, HEAD, GET, PUT", send("OPTIONS", path, owner(), Map.of(), null)
+                .header("Allow").orElseThrow());
+
+        assertEquals(401, send("GET", path, null, Map.of(), null).status());
+        assertEquals(401, send("PUT", path, null, Map.of("Content-Type", "text/turtle"), title).status());
+        Instant now = Instant.now();
+        String bob = accessToken("https://id.example/bob", now, now.plusSeconds(300));
+        assertEquals(404, send("GET", path, bob, Map.of(), null).status());
+        assertEquals(404, send("PUT", path, bob, Map.of("Content-Type", "text/turtle"), title).status());
+        assertEquals(404, send("GET", "/alice/described/nothing-here.txt.desc", owner(), Map.of(), null)
+                .status());
+    }
+
+    /**
+     * "created at the same time as the primary resource itself, and ... only deleted when the
+     * primary resource is deleted": deleting the resource deletes its description, and a resource
+     * created later at the same URI starts with an empty one.
+     */
+    @Test
+    void aDescriptionLivesAndDiesWithItsResource() throws Exception {
+        givenContainer("/alice/described/", false);
+        givenDataResource("/alice/described/ephemeral.txt", SHOPPING_LIST, false);
+        String path = "/alice/described/ephemeral.txt.desc";
+        assertEquals(204, send("PUT", path, owner(), Map.of("Content-Type", "text/turtle"),
+                ("<ephemeral.txt> <" + DCT + "title> \"gone soon\" .").getBytes(StandardCharsets.UTF_8))
+                .status());
+        assertEquals(204, send("DELETE", "/alice/described/ephemeral.txt", owner(), Map.of(), null).status());
+        assertEquals(404, send("GET", path, owner(), Map.of(), null).status());
+
+        givenDataResource("/alice/described/ephemeral.txt", SHOPPING_LIST, false);
+        Res fresh = send("GET", path, owner(), Map.of(), null);
+        assertEquals(200, fresh.status());
+        assertFalse(fresh.text().contains("gone soon"), fresh.text());
+    }
+
+    /** The description is metadata the server keeps for the resource: a linkset may not redirect it. */
+    @Test
+    void theDescribedbyLinkIsReadOnly() throws Exception {
+        givenContainer("/alice/described/", false);
+        givenDataResource("/alice/described/fixed.txt", SHOPPING_LIST, false);
+        Res r = send("PATCH", "/alice/described/fixed.txt.meta", owner(),
+                Map.of("Content-Type", "application/json-patch+json"),
+                ("[{\"op\": \"replace\", \"path\": \"/linkset/0/describedby\", \"value\": "
+                        + "[{\"href\": \"https://shapes.example/S\"}]}]").getBytes(StandardCharsets.UTF_8));
+        assertEquals(403, r.status(), r.text());
+    }
+
+    private static Model rdf(String text, Lang lang, String base) {
+        Model m = ModelFactory.createDefaultModel();
+        RDFParser.create().fromString(text).lang(lang).base(base).parse(m);
+        return m;
     }
 
     /** {@code createDataResource-unauthorized}. */
@@ -1070,10 +1409,17 @@ class LwsTestSuiteConformanceTest {
                 "Accept-Patch: " + sparql.header("Accept-Patch"));
     }
 
-    /** A document-form patch speaks for this resource only. */
+    /**
+     * lws10-core, Metadata (w3c/lws-protocol#323): user-defined links "MAY be freely added or removed
+     * by clients in the linkset resource, including links with anchors different from the primary
+     * resource". Until 14 December 2026 a document-form patch spoke for its resource only, and one
+     * anchored elsewhere was a 422. Such a link is this linkset's, and says nothing in the other
+     * resource's.
+     */
     @Test
-    void aLinksetPatchForAnotherAnchorIsUnprocessable() throws Exception {
+    void aLinksetPatchMayAnchorALinkElsewhere() throws Exception {
         givenDataResource("/alice/anchor.txt", "text", false);
+        givenDataResource("/alice/other.txt", "text", false);
 
         Res r = send("PATCH", "/alice/anchor.txt.meta", owner(),
                 Map.of("Content-Type", "application/merge-patch+json"),
@@ -1081,7 +1427,14 @@ class LwsTestSuiteConformanceTest {
                         + "\"license\":[{\"href\":\"https://example.org/x\"}]}]}")
                         .getBytes(StandardCharsets.UTF_8));
 
-        assertEquals(422, r.status(), r.text());
+        assertEquals(204, r.status(), r.text());
+        JsonArray contexts = send("GET", "/alice/anchor.txt.meta", owner(), Map.of("Accept", LINKSET_JSON),
+                null).json().getJsonArray("linkset");
+        assertEquals(SITE + "/alice/anchor.txt", contexts.getJsonObject(0).getString("anchor"));
+        assertTrue(contexts.stream().anyMatch(c -> (SITE + "/alice/other.txt").equals(
+                c.asJsonObject().getString("anchor")) && c.asJsonObject().containsKey("license")), contexts.toString());
+        assertTrue(send("GET", "/alice/other.txt.meta", owner(), Map.of("Accept", LINKSET_JSON), null).json()
+                .getJsonArray("linkset").stream().noneMatch(c -> c.asJsonObject().containsKey("license")));
     }
 
     /**

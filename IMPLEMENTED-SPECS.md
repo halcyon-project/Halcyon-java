@@ -62,6 +62,13 @@ subset — e.g. read-only, one profile, or client-of) · ○ vocabulary / refere
 > authorization server MUST support, and list, the `https` subject identifier type (#312), which it
 > already did; and core's Access Requests and Grants moved, unchanged, into the LWS Access Requests and
 > Grants and the LWS ODRL Access Profile (#310)._
+>
+> _Revised 2026-12-15: brought to the specifications of 14 December 2026 (`w3c/lws-protocol` @ `dee55cc`,
+> core `WD-lws10-core-20261214`), whose one normative change, #323, reorganized Metadata: every container
+> and data resource has an auxiliary description resource (`{resource}.desc`, Turtle), reached by a
+> read-only `describedby`; the linkset holds exactly one `linkset`, `describedby` and storage link, a
+> `type` whose targets beyond the LWS class are the client's declared types, and user-defined links
+> anchored anywhere; and every read carries every link of the linkset as a `Link` header._
 
 ---
 
@@ -72,14 +79,14 @@ lws10-notifications-webhook"*); the `Halcyon` web app is an LWS *client* (the St
 `com.ebremer.halcyon.lws.*`).
 
 The LWS drafts are unofficial proposals and they move. The revision the code follows —
-[`w3c/lws-protocol`](https://github.com/w3c/lws-protocol) @ `c301ba4`, **3 December 2026** — together
+[`w3c/lws-protocol`](https://github.com/w3c/lws-protocol) @ `dee55cc`, **14 December 2026** — together
 with every deliberate divergence from it, and how the
 [LWS 1.0 test suite](https://github.com/lws-contrib/lws-test-suite) fares against it, is recorded in
 [`docs/lws/conformance.md`](docs/lws/conformance.md).
 
 | Specification | Coverage | Module | Notes |
 |---|---|---|---|
-| [LWS 1.0 Core](https://w3c.github.io/lws-protocol/lws10-core/) | ● | HalcyonLWS | Data resources & containers; `GET`/`HEAD`/`OPTIONS`/`POST`/`PUT`/`PATCH`/`DELETE`/`QUERY`; content negotiation; conditional requests; byte ranges; keyset pagination; the storage description as a CID document; linksets (`.meta`) & access-control resources (`.acr`); the `lws#storage` discovery link. `LwsServlet`, `capability/*`. |
+| [LWS 1.0 Core](https://w3c.github.io/lws-protocol/lws10-core/) | ● | HalcyonLWS | Data resources & containers; `GET`/`HEAD`/`OPTIONS`/`POST`/`PUT`/`PATCH`/`DELETE`/`QUERY`; content negotiation; conditional requests; byte ranges; keyset pagination; the storage description as a CID document; Metadata (#323): linksets (`.meta`, every link also a `Link` header of a read, links anchored anywhere, the client's `type` targets) and auxiliary description resources (`.desc`, Turtle); access-control resources (`.acr`); the `lws#storage` discovery link. The optional `ExposedMetadata` capability is not offered. `LwsServlet`, `capability/*`, `store/DescriptionStore`. |
 | **[LWS OAuth Profile](https://w3c.github.io/lws-protocol/lws10-oauth/) — the authorization framework** (core's until 23 November 2026) | ● | HalcyonLWS | An embedded OAuth 2.0 authorization server: RFC 8414 metadata at `/.well-known/lws-configuration`, RFC 8693 token exchange, RFC 9068 `at+jwt` access tokens, and storage-side validation (`aud` includes the storage). Discovery by RFC 9728: every `401` carries `resource_metadata` and the `lws#storage` link, and each storage serves its protected resource metadata (`as_uri`/`realm` kept behind `:LWSLegacyChallenge`). `oauth/*`, `auth/AccessTokenValidator`, `auth/BearerTokenValidator`. |
 | [LWS 1.0 Notifications (webhook)](https://w3c.github.io/lws-protocol/lws10-notifications-webhook/) | ● | HalcyonLWS | Webhook subscriptions with signed delivery (RFC 9421), `keyid` a resolvable `{storage}#{thumbprint}` URL; the notification data model itself is lws10-core. `notify/Notifications`, `notify/HttpMessageSignatures`. |
 | [LWS 1.0 Search and Type Index](https://w3c.github.io/lws-protocol/lws10-index/) | ● | HalcyonLWS | Type Index (`GET`) + Type Search over the HTTP `QUERY` method only, authorization-filtered by construction; page links carry a sealed filter. |
@@ -106,8 +113,8 @@ with every deliberate divergence from it, and how the
 | RFC 6902 — JSON Patch | ● | HalcyonLWS | The required patch format since w3c/lws-protocol#255 (`application/json-patch+json`), on JSON data resources and linksets (add/remove/replace/move/copy/test), applied via `Json.createPatch`; a failed op rejects the whole patch (409), a malformed one is a 400. `LwsServlet.applyPatch`, `LwsServlet.patchLinkset`, `json/LinksetJson.userLinks`, `JsonPatchTest`. |
 | RFC 7396 — JSON Merge Patch | ● | HalcyonLWS | `application/merge-patch+json`, the required format before #255 (which cited RFC 7386, obsoleted by RFC 7396), still accepted on JSON data resources and linksets. `LwsServlet`, `json/LinksetJson`. |
 | RFC 7240 — Prefer | ◐ | HalcyonLWS | `Prefer: set-linkset` on writes. |
-| RFC 8288 — Web Linking | ● | HalcyonLWS | `Link` headers (`up`, `linkset`, `acl`, `type`, pagination, storage description); parsed & emitted. `http/LinkHeader`, `client/LwsClient`. |
-| RFC 9264 — Linkset (`application/linkset+json`) | ● | HalcyonLWS | A resource's metadata as a linkset document at `{resource}.meta`. `json/LinksetJson`, `http/Target`. |
+| RFC 8288 — Web Linking | ● | HalcyonLWS | `Link` headers (`up`, `linkset`, `describedby`, `acl`, `type`, pagination, storage description, and every link of a resource's linkset, with `anchor` when it is about something else); parsed (with `anchor`) & emitted. `http/LinkHeader`, `client/LwsClient`. |
+| RFC 9264 — Linkset (`application/linkset+json`) | ● | HalcyonLWS | A resource's links as a linkset document at `{resource}.meta`, one link context object per anchor, each naming it. `json/LinksetJson`, `http/Target`. |
 | RFC 9457 — Problem Details for HTTP APIs | ● | HalcyonLWS, Halcyon, HalcyonMCP | `application/problem+json` error bodies (server-side in HalcyonLWS; rendered client-side in the Storage UI and MCP tools). `http/Problem`. |
 | **RFC 9530 — Digest Fields** | ● | HalcyonLWS | `Content-Digest`/`Repr-Digest` (sha-256, sha-512), `Want-*` negotiation, inbound verification; advertised as a storage capability. `http/DigestFields` (committed `b9f3650`), wired into `LwsServlet`, advertised in `LwsJson`. |
 | RFC 10008 — HTTP QUERY method | ◐ | HalcyonLWS, Halcyon | Server dispatches `QUERY` for Type Search — the only form the service accepts — and for the SPARQL 1.2 Protocol query operation; `Accept-Query` advertises the filter format; the LWS client issues it. `LwsServlet`, `BeakGraphQueryCapability`. |

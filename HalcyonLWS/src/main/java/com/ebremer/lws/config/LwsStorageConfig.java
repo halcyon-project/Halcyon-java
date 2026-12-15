@@ -82,6 +82,17 @@ public record LwsStorageConfig(
     /** Suffix of a resource's ACP access control resource. Reserved like {@link #LINKSET_SUFFIX}. */
     public static final String ACR_SUFFIX = ".acr";
 
+    /**
+     * Suffix of a resource's auxiliary description resource: the RDF a client attaches to a container
+     * or data resource, which lws10-core requires of every one (Metadata, since w3c/lws-protocol#323)
+     * and its linkset reaches by {@code describedby}. Not to be confused with the storage description
+     * at {@link #DESCRIPTION}. Reserved like {@link #LINKSET_SUFFIX}.
+     */
+    public static final String DESCRIPTION_SUFFIX = ".desc";
+
+    /** Every suffix that names an auxiliary resource of another resource, never a resource itself. */
+    public static final List<String> AUX_SUFFIXES = List.of(LINKSET_SUFFIX, ACR_SUFFIX, DESCRIPTION_SUFFIX);
+
     /** The reserved names a request path is answered by exactly, never as a resource. */
     private static final List<String> RESERVED_PATHS = List.of(DESCRIPTION, TYPE_INDEX, TYPE_SEARCH,
             SUBSCRIPTIONS, ACCESS_REQUESTS, ACCESS_GRANTS, IIIF);
@@ -94,7 +105,7 @@ public record LwsStorageConfig(
      * Whether a path under the mount is answered as a container or data resource of its own:
      * {@code false} for a path {@code Target.resolve} reads as one of the reserved service endpoints
      * above (or an endpoint capability's {@link #IIIF}), or as the auxiliary resource
-     * ({@link #LINKSET_SUFFIX}, {@link #ACR_SUFFIX}) of another resource.
+     * ({@link #AUX_SUFFIXES}) of another resource.
      *
      * <p>The API never mints such a path: {@code Slugs.sanitize} strips leading dots and breaks the
      * suffixes. But the files of a disk-authoritative storage are named by whoever put them there —
@@ -123,7 +134,7 @@ public record LwsStorageConfig(
                 }
             }
         }
-        return !path.endsWith(LINKSET_SUFFIX) && !path.endsWith(ACR_SUFFIX);
+        return AUX_SUFFIXES.stream().noneMatch(path::endsWith);
     }
 
     public LwsStorageConfig {

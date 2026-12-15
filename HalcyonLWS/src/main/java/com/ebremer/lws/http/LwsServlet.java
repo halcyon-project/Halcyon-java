@@ -28,6 +28,7 @@ import com.ebremer.lws.search.Cursor;
 import com.ebremer.lws.search.LwsQuery;
 import com.ebremer.lws.search.SearchService;
 import com.ebremer.lws.store.ContentStore;
+import com.ebremer.lws.store.DescriptionStore;
 import com.ebremer.lws.store.LinksetStore;
 import com.ebremer.lws.store.LwsResource;
 import com.ebremer.lws.store.LwsStore;
@@ -119,6 +120,12 @@ public class LwsServlet extends HttpServlet {
 
     /** Cap on an inbound patch. A patch names only what changes, so it is small. */
     private static final int MAX_PATCH_BYTES = 1 << 20;
+
+    /**
+     * Cap on an inbound auxiliary description resource. It is metadata about one resource, not a
+     * dataset: a parser guard, as for the ACR, a little roomier.
+     */
+    private static final int MAX_DESCRIPTION_BYTES = 4 << 20;
 
     /**
      * The largest resource a patch will be applied to.
@@ -424,7 +431,8 @@ public class LwsServlet extends HttpServlet {
     // --- Linkset (RFC 9264) -------------------------------------------------
 
     /**
-     * A resource's metadata, as a standalone linkset resource.
+     * A resource's linkset resource (lws10-core, Metadata): the links its reads carry as
+     * {@code Link} headers, as an RFC 9264 document.
      *
      * <p>Server-managed relations are derived on every read rather than stored, so they
      * cannot drift from the truth: {@code up} always reflects the actual parent, and
@@ -432,14 +440,12 @@ public class LwsServlet extends HttpServlet {
      */
     private void getLinkset(Req rq, Target t, HttpServletRequest req, HttpServletResponse resp,
             boolean body) throws IOException {
-        record View(LwsResource r, java.util.Map<String, List<String>> links, String etag) {
+        record View(LwsResource r, Linkset links, String etag) {
         }
         View v = store.read(() -> {
             LwsResource r = known(rq, t.uri());
             demandOn(rq, r, Operation.READ);
-            var links = serverLinks(r);
-            links.putAll(LinksetStore.read(store, t.uri()));
-            return new View(r, links, LinksetStore.etag(store, t.uri()));
+            return new View(r, linkset(r), LinksetStore.etag(store, t.uri()));
         });
 
         // A linkset has one representation. A request that will not take it is a 406, rather than
@@ -459,8 +465,7 @@ public class LwsServlet extends HttpServlet {
             resp.setStatus(HttpServletResponse.SC_NOT_MODIFIED);
             return;
         }
-        byte[] bytes = LinksetJson.build(t.uri(), v.links()).toString()
-                .getBytes(StandardCharsets.UTF_8);
+        byte[] bytes = v.links().json(t.uri()).toString().getBytes(StandardCharsets.UTF_8);
         resp.setStatus(HttpServletResponse.SC_OK);
         resp.setContentType(MediaTypes.LINKSET_JSON);
         resp.setCharacterEncoding(StandardCharsets.UTF_8.name());
@@ -471,17 +476,59 @@ public class LwsServlet extends HttpServlet {
         }
     }
 
-    /** The server-managed relations of a resource's linkset, derived from the resource itself. */
+    /**
+     * The server-managed links of a resource's linkset, derived from the resource itself (lws10-core,
+     * Metadata, since w3c/lws-protocol#323), each anchored at it: the read-only {@code linkset} (the
+     * linkset itself), {@code describedby} (its auxiliary description resource) and storage links, and
+     * this storage's {@code acl}; {@code type}, the resource's LWS class and then the types declared for
+     * it, which are the client's; and {@code up}, its container, which the storage root alone has none
+     * of. Assumes a transaction.
+     */
     private java.util.LinkedHashMap<String, List<String>> serverLinks(LwsResource r) {
         var links = new java.util.LinkedHashMap<String, List<String>>();
+        links.put(LinkHeader.REL_LINKSET, List.of(r.uri() + LwsStorageConfig.LINKSET_SUFFIX));
+        links.put(LinkHeader.REL_DESCRIBEDBY, List.of(r.uri() + LwsStorageConfig.DESCRIPTION_SUFFIX));
         links.put(LWS.REL_STORAGE, List.of(cfg.storageRootUri()));
-        links.put(LinkHeader.REL_TYPE, List.of(r.isContainer()
-                ? LWS.Container.getURI() : LWS.DataResource.getURI()));
+        List<String> types = new ArrayList<>();
+        types.add(r.isContainer() ? LWS.Container.getURI() : LWS.DataResource.getURI());
+        types.addAll(registry().declaredTypes(r.uri()));
+        links.put(LinkHeader.REL_TYPE, types);
         if (r.parent() != null) {
             links.put(LinkHeader.REL_UP, List.of(r.parent()));
         }
         links.put(LinkHeader.REL_ACL, List.of(r.uri() + LwsStorageConfig.ACR_SUFFIX));
         return links;
+    }
+
+    /**
+     * A resource's whole linkset: the links anchored at it, the server's and then the client's, and the
+     * client's links anchored anywhere else.
+     */
+    private record Linkset(Map<String, List<String>> own, Map<String, Map<String, List<String>>> others) {
+
+        JsonObject json(String uri) {
+            return LinksetJson.build(uri, own, others);
+        }
+    }
+
+    /** The linkset of {@code r}, as its linkset resource serves it. Assumes a transaction. */
+    private Linkset linkset(LwsResource r) {
+        Map<String, List<String>> own = serverLinks(r);
+        Map<String, Map<String, List<String>>> others = new LinkedHashMap<>(LinksetStore.readAll(store, r.uri()));
+        Map<String, List<String>> client = others.remove(r.uri());
+        if (client != null) {
+            client.forEach(own::putIfAbsent);
+        }
+        return new Linkset(own, others);
+    }
+
+    /** {@code links} with the anchor {@code from}, and any fragment of it, now {@code to}. */
+    private static Map<String, Map<String, List<String>>> reanchor(
+            Map<String, Map<String, List<String>>> links, String from, String to) {
+        Map<String, Map<String, List<String>>> out = new LinkedHashMap<>();
+        links.forEach((anchor, rels) -> out.computeIfAbsent(
+                ResourceRegistry.renameIri(anchor, Map.of(from, to)), k -> new LinkedHashMap<>()).putAll(rels));
+        return out;
     }
 
     /**
@@ -510,9 +557,12 @@ public class LwsServlet extends HttpServlet {
      * <p>A JSON Patch (RFC 6902), the format lws10-core requires (w3c/lws-protocol#255), applies to
      * the linkset document a GET returns, so its operations point where the client read: {@code
      * /linkset/0/license} is the resource's own link context object. What it leaves must still be
-     * a linkset document for this resource with its server-managed links unchanged, and its other
-     * relations become the resource's user-managed links ({@link LinksetJson#userLinks}). A merge
-     * patch, still accepted, overlays relations one at a time ({@link LinksetJson#relations}).
+     * a linkset document with the resource's server-managed links unchanged, but for the client's
+     * targets of {@code type}, and its other links become the resource's user-defined links, anchored
+     * at it or anywhere else (lws10-core, Metadata; {@link LinksetJson#edit}). A merge patch, still
+     * accepted, overlays relations one at a time ({@link LinksetJson#merge}). An edit that would take
+     * the client's links past what a read's {@code Link} headers can carry is refused, {@code 422}
+     * ({@link LinkHeader#CLIENT_LINKS_BUDGET}).
      *
      * <p>A patch that changes {@code up} asks to move the resource to another container
      * (w3c/lws-protocol#237). Where this storage moves resources it is applied by {@link MoveHandler}
@@ -556,59 +606,61 @@ public class LwsServlet extends HttpServlet {
             // Compared inside the write transaction, so this is a compare-and-swap.
             Preconditions.evaluate(req, LinksetStore.etag(store, t.uri()));
 
-            // Server-managed metadata "MUST NOT be overridden by client-provided links".
+            // Server-managed metadata "MUST NOT be overridden by client-provided links"; the read-only
+            // ones "MUST be rejected" when a client tries (lws10-core, Metadata).
             var server = serverLinks(r);
-            var current = LinksetStore.read(store, t.uri());
             List<String> serverManaged = new ArrayList<>();
-            Map<String, List<String>> updated;
+            LinksetJson.Edit edit;
             JsonValue result = null;
-            if (jsonPatch) {
-                var links = new LinkedHashMap<>(server);
-                links.putAll(current);
-                try {
-                    result = Json.createPatch(operations).apply(LinksetJson.build(t.uri(), links));
-                } catch (JsonException e) {
-                    throw Problem.conflict("the JSON Patch could not be applied to the linkset: "
-                            + e.getMessage());
+            try {
+                if (jsonPatch) {
+                    try {
+                        result = Json.createPatch(operations).apply(linkset(r).json(t.uri()));
+                    } catch (JsonException e) {
+                        throw Problem.conflict("the JSON Patch could not be applied to the linkset: "
+                                + e.getMessage());
+                    }
+                    edit = LinksetJson.edit(result, t.uri(), t.linksetUri(), server, serverManaged);
+                } else {
+                    edit = LinksetJson.merge(patch.asJsonObject(), t.uri(), t.linksetUri(),
+                            LinksetStore.readAll(store, t.uri()), server, serverManaged);
                 }
-                try {
-                    updated = LinksetJson.userLinks(result, t.uri(), server, serverManaged);
-                } catch (IllegalArgumentException e) {
-                    throw Problem.unprocessable(e.getMessage());
-                }
-            } else {
-                JsonObject relations;
-                try {
-                    relations = LinksetJson.relations(patch.asJsonObject(), t.uri(), server, serverManaged);
-                } catch (IllegalArgumentException e) {
-                    throw Problem.unprocessable(e.getMessage());
-                }
-                updated = LinksetJson.mergePatch(current, relations, new ArrayList<>());
+            } catch (IllegalArgumentException e) {
+                throw Problem.unprocessable(e.getMessage());
             }
             // A changed up link is a move where this storage moves resources (lws10-core, Moving
             // Resources), and stays a server-managed relation everywhere else.
             List<String> up = null;
             if (serverManaged.contains(LinkHeader.REL_UP) && moves.enabled()) {
                 serverManaged.remove(LinkHeader.REL_UP);
-                up = jsonPatch ? LinksetJson.targets(result, LinkHeader.REL_UP)
-                        : LinksetJson.mergeTargets(patch.asJsonObject(), LinkHeader.REL_UP)
-                                .orElse(server.getOrDefault(LinkHeader.REL_UP, List.of()));
+                up = jsonPatch ? LinksetJson.targets(result, t.uri(), t.linksetUri(), LinkHeader.REL_UP)
+                        : LinksetJson.mergeTargets(patch.asJsonObject(), t.uri(), t.linksetUri(),
+                                LinkHeader.REL_UP).orElse(server.getOrDefault(LinkHeader.REL_UP, List.of()));
             }
             if (!serverManaged.isEmpty()) {
                 throw Problem.forbidden("these relations are server-managed and cannot be set: "
                         + String.join(", ", serverManaged));
             }
+            List<String> declared = registry().declaredTypes(t.uri());
+            List<String> types = edit.types() == null ? declared : edit.types();
+            if (LinkHeader.clientBytes(t.uri(), edit.links(), types) > LinkHeader.CLIENT_LINKS_BUDGET) {
+                throw Problem.unprocessable("the linkset's user-defined links and declared types would "
+                        + "take more than " + LinkHeader.CLIENT_LINKS_BUDGET + " bytes of Link headers, "
+                        + "which every read of the resource carries");
+            }
             MoveHandler.Moved moved = up == null ? null
                     : moves.move(r, up, t.linksetUri(), authority(rq), rq.agent().cidUrl());
             String anchor = moved == null ? t.uri() : moved.uri();
-            String etag = LinksetStore.replace(store, anchor, updated);
+            if (!new HashSet<>(types).equals(new HashSet<>(declared))) {
+                registry().replaceDeclaredTypes(anchor, types);
+            }
+            String etag = LinksetStore.replaceAll(store, anchor,
+                    moved == null ? edit.links() : reanchor(edit.links(), t.uri(), anchor));
             JsonObject linkset = null;
             if (moved != null && moved.renamed()) {
                 LwsResource now = registry().find(anchor)
                         .orElseThrow(() -> Problem.internal("the resource vanished on move"));
-                var links = serverLinks(now);
-                links.putAll(LinksetStore.read(store, anchor));
-                linkset = LinksetJson.build(anchor, links);
+                linkset = linkset(now).json(anchor);
             }
             return new Outcome(etag, moved, linkset);
         });
@@ -636,6 +688,96 @@ public class LwsServlet extends HttpServlet {
         resp.setCharacterEncoding(StandardCharsets.UTF_8.name());
         resp.setContentLength(bytes.length);
         resp.getOutputStream().write(bytes);
+    }
+
+    // --- Auxiliary description resource (lws10-core, Metadata) ---------------
+
+    /**
+     * A resource's auxiliary description resource: the RDF clients attach to it (w3c/lws-protocol#323).
+     *
+     * <p>Every container and data resource has one, empty until a client writes it, and its linkset
+     * reaches it by {@code describedby}. It is read with Read on the resource it describes, as the
+     * linkset is: it is that resource's metadata. Served as Turtle, which lws10-core requires, or as
+     * N-Triples or JSON-LD to a client that asks ({@link Negotiation#description}), each with its own
+     * entity tag, as a container's syntaxes have.
+     */
+    private void getAuxDescription(Req rq, Target t, HttpServletRequest req, HttpServletResponse resp,
+            boolean body) throws IOException {
+        record View(Model graph, String etag) {
+        }
+        View v = store.read(() -> {
+            demandOn(rq, known(rq, t.uri()), Operation.READ);
+            return new View(DescriptionStore.read(store, t.uri()), DescriptionStore.etag(store, t.uri()));
+        });
+        Negotiation.Variant variant = Negotiation.description(req.getHeader("Accept"));
+        String etag = variant.syntax() == Negotiation.Syntax.TURTLE ? v.etag() : variant.tag(v.etag());
+
+        agentSpecific(resp);
+        resp.setHeader("ETag", etag);
+        resp.setHeader("Allow", allowFor(t.kind(), null));
+        resp.addHeader("Link", LinkHeader.link(t.uri(), "describes"));
+
+        // After authorization, never before, as for the linkset and the ACR.
+        if (Preconditions.isNotModified(req, etag, null)) {
+            resp.addHeader("Vary", "Accept");
+            resp.setStatus(HttpServletResponse.SC_NOT_MODIFIED);
+            return;
+        }
+        sendBytes(req, resp, LwsRdf.write(v.graph(), variant.syntax().format()), variant, body);
+    }
+
+    /**
+     * Replace a resource's auxiliary description resource with the RDF in the request: Turtle, or
+     * N-Triples, which is Turtle's subset. Modify on the resource it describes is demanded, as for its
+     * linkset.
+     *
+     * <p>Relative IRIs resolve against the description resource's own URI, the request target, so
+     * {@code <list.txt>} written to {@code …/list.txt.desc} names the resource it describes. JSON-LD is
+     * not taken: reading it could dereference any remote context a client names, from inside this
+     * server, and Turtle is the one format lws10-core requires. An empty body empties the description;
+     * the resource keeps one either way, since its lifetime is the resource's.
+     *
+     * <p>A precondition is optional, as on every write lws10-core defines, and compared inside the
+     * write transaction against the entity tag of the representation a GET with this request's
+     * {@code Accept} would select (RFC 9110 &sect;13.1.1): Turtle's, unless the client asks for another.
+     */
+    private void putAuxDescription(Req rq, Target t, HttpServletRequest req, HttpServletResponse resp)
+            throws IOException {
+        String ct = MediaTypes.bare(req.getContentType());
+        Lang lang = MediaTypes.TURTLE.equals(ct) ? Lang.TURTLE
+                : MediaTypes.N_TRIPLES.equals(ct) ? Lang.NTRIPLES : null;
+        if (lang == null) {
+            throw Problem.unsupportedMediaType("a description resource is written as "
+                    + MediaTypes.TURTLE + " or " + MediaTypes.N_TRIPLES);
+        }
+        byte[] raw = readBounded(req.getInputStream(), MAX_DESCRIPTION_BYTES);
+        DigestFields.verify(req.getHeader("Content-Digest"), raw);
+        Model graph = ModelFactory.createDefaultModel();
+        try {
+            org.apache.jena.riot.RDFParser.create()
+                    .source(new java.io.ByteArrayInputStream(raw))
+                    .lang(lang)
+                    .base(t.descriptionUri())
+                    .parse(graph);
+        } catch (RuntimeException e) {
+            throw Problem.badRequest("could not parse the description as " + ct + ": " + e.getMessage());
+        }
+        Negotiation.Variant selected;
+        try {
+            selected = Negotiation.description(req.getHeader("Accept"));
+        } catch (Problem notAcceptable) {
+            selected = Negotiation.description(null);
+        }
+        Negotiation.Variant variant = selected;
+        String etag = store.write(() -> {
+            demandOn(rq, known(rq, t.uri()), Operation.MODIFY);
+            String current = DescriptionStore.etag(store, t.uri());
+            Preconditions.evaluate(req, variant.syntax() == Negotiation.Syntax.TURTLE
+                    ? current : variant.tag(current));
+            return DescriptionStore.replace(store, t.uri(), graph);
+        });
+        resp.setHeader("ETag", etag);
+        resp.setStatus(HttpServletResponse.SC_NO_CONTENT);
     }
 
     /**
@@ -849,6 +991,7 @@ public class LwsServlet extends HttpServlet {
             }
             case ACR -> getAcr(rq, t, req, resp, body);
             case LINKSET -> getLinkset(rq, t, req, resp, body);
+            case AUX_DESCRIPTION -> getAuxDescription(rq, t, req, resp, body);
             // Only the subscriber may see their own subscription. It carries their inbox --
             // the webhook delivery target -- and their topic URIs, which disclose that those
             // resources exist. A stranger is refused exactly as they are refused a resource
@@ -902,33 +1045,19 @@ public class LwsServlet extends HttpServlet {
     private void getResource(Req rq, Target t, HttpServletRequest req, HttpServletResponse resp,
             boolean body) throws IOException {
         // One read transaction to snapshot the response, then out — streaming a
-        // multi-gigabyte blob must not hold a transaction open.
-        View v = store.read(() -> {
-            ResourceRegistry reg = registry();
-            // known() before demandOn(): a resource the agent holds nothing on is not
-            // distinguishable from one that is not there, and Read is demanded only once the
-            // agent has been shown to be entitled to know it exists at all.
-            LwsResource r = known(rq, t.uri());
-            demandOn(rq, r, Operation.READ);
-            if (!r.isContainer()) {
-                return new View(r, r.etag(), 0, List.of(), -1, null, null, null);
-            }
-
-            // Decoded after the authorization check, so that an unrecognised cursor cannot be
-            // used to probe a container the agent may not see.
-            Cursor cursor = Cursor.decode(req.getParameter("cursor"), t.uri(), CONTAINER_CURSOR);
-
-            // Enumerating the membership (the `items` triples) is cheap; an ACP check per member
-            // is not. For a container of ordinary size, checking them all to build the exact
-            // visible listing is affordable and keeps totalItems and the last-page link exact.
-            List<ResourceRegistry.ChildRef> members = reg.childRefs(r.uri());
-            return members.size() <= LIST_EXACT_CAP
-                    ? exactListing(rq, reg, r, members, cursor)
-                    : boundedListing(rq, reg, r, members, cursor);
+        // multi-gigabyte blob must not hold a transaction open. The resource and its linkset are read
+        // in it together: lws10-core requires "atomicity between the resource state and its metadata
+        // during reads".
+        record Read(View view, Linkset links) {
+        }
+        Read read = store.read(() -> {
+            View snapshot = snapshot(rq, t, req);
+            return new Read(snapshot, linkset(snapshot.r()));
         });
+        View v = read.view();
 
         LwsResource r = v.r();
-        addCommonHeaders(resp, r);
+        addCommonHeaders(resp, r, read.links());
 
         if (!r.isContainer()) {
             Preconditions.evaluateRead(req, r.etag(), r.modified());
@@ -969,6 +1098,34 @@ public class LwsServlet extends HttpServlet {
             return;
         }
         sendContainer(req, resp, LwsJson.container(r.uri(), v.total(), v.items()), variant, body);
+    }
+
+    /**
+     * The resource a GET or HEAD names, authorized for reading, and if it is a container the page of
+     * its listing the request asks for. Assumes a transaction.
+     */
+    private View snapshot(Req rq, Target t, HttpServletRequest req) {
+        ResourceRegistry reg = registry();
+        // known() before demandOn(): a resource the agent holds nothing on is not
+        // distinguishable from one that is not there, and Read is demanded only once the
+        // agent has been shown to be entitled to know it exists at all.
+        LwsResource r = known(rq, t.uri());
+        demandOn(rq, r, Operation.READ);
+        if (!r.isContainer()) {
+            return new View(r, r.etag(), 0, List.of(), -1, null, null, null);
+        }
+
+        // Decoded after the authorization check, so that an unrecognised cursor cannot be
+        // used to probe a container the agent may not see.
+        Cursor cursor = Cursor.decode(req.getParameter("cursor"), t.uri(), CONTAINER_CURSOR);
+
+        // Enumerating the membership (the `items` triples) is cheap; an ACP check per member
+        // is not. For a container of ordinary size, checking them all to build the exact
+        // visible listing is affordable and keeps totalItems and the last-page link exact.
+        List<ResourceRegistry.ChildRef> members = reg.childRefs(r.uri());
+        return members.size() <= LIST_EXACT_CAP
+                ? exactListing(rq, reg, r, members, cursor)
+                : boundedListing(rq, reg, r, members, cursor);
     }
 
     /**
@@ -2006,7 +2163,18 @@ public class LwsServlet extends HttpServlet {
         if (created ? types.isEmpty() : !saysType) {
             return;
         }
-        store.write(() -> registry().replaceDeclaredTypes(r.uri(), types));
+        // The declared types are the client's targets of the resource's type link (lws10-core,
+        // Metadata), so they change its linkset, and its entity tag with it. Kept within what a read's
+        // Link headers can carry, as a linkset patch is: a hint the store cannot keep is dropped.
+        store.write(() -> {
+            if (LinkHeader.clientBytes(r.uri(), LinksetStore.readAll(store, r.uri()), types)
+                    > LinkHeader.CLIENT_LINKS_BUDGET) {
+                LOG.debug("{}: declared types dropped, past the Link header budget", r.uri());
+                return;
+            }
+            registry().replaceDeclaredTypes(r.uri(), types);
+            LinksetStore.touch(store, r.uri());
+        });
     }
 
     /**
@@ -2027,18 +2195,31 @@ public class LwsServlet extends HttpServlet {
      * like declareTypes', so a hint the store cannot keep does not fail the create.
      */
     private void declareInitialLinks(HttpServletRequest req, LwsResource r) {
-        Map<String, List<String>> links = new LinkedHashMap<>();
+        Map<String, Map<String, List<String>>> links = new LinkedHashMap<>();
         for (LinkHeader.Parsed p : LinkHeader.parse(req)) {
-            String rel = p.rel();
-            if (LinksetJson.SERVER_MANAGED.contains(rel.toLowerCase(java.util.Locale.ROOT))
-                    || !isAbsoluteUri(p.target())) {
+            String rel = LinksetJson.relation(p.rel());
+            if (rel == null || LinksetJson.SERVER_MANAGED.contains(rel) || !isAbsoluteUri(p.target())
+                    || (p.anchor() != null && !isAbsoluteUri(p.anchor()))) {
                 continue;
             }
-            links.computeIfAbsent(rel, k -> new ArrayList<>()).add(p.target());
+            String anchor = p.anchor() == null ? r.uri() : p.anchor();
+            List<String> targets = links.computeIfAbsent(anchor, k -> new LinkedHashMap<>())
+                    .computeIfAbsent(rel, k -> new ArrayList<>());
+            if (!targets.contains(p.target())) {
+                targets.add(p.target());
+            }
         }
-        if (!links.isEmpty()) {
-            store.write(() -> LinksetStore.replace(store, r.uri(), links));
+        if (links.isEmpty()) {
+            return;
         }
+        store.write(() -> {
+            if (LinkHeader.clientBytes(r.uri(), links, registry().declaredTypes(r.uri()))
+                    > LinkHeader.CLIENT_LINKS_BUDGET) {
+                LOG.debug("{}: initial links dropped, past the Link header budget", r.uri());
+                return;
+            }
+            LinksetStore.replaceAll(store, r.uri(), links);
+        });
     }
 
     private static boolean isAbsoluteUri(String s) {
@@ -2138,10 +2319,9 @@ public class LwsServlet extends HttpServlet {
                 throw Problem.badRequest("'" + seg + "' is a reserved device name");
             }
             String lower = seg.toLowerCase(java.util.Locale.ROOT);
-            if (lower.endsWith(LwsStorageConfig.LINKSET_SUFFIX)
-                    || lower.endsWith(LwsStorageConfig.ACR_SUFFIX)) {
-                throw Problem.badRequest("a name may not end in " + LwsStorageConfig.LINKSET_SUFFIX
-                        + " or " + LwsStorageConfig.ACR_SUFFIX + " (those name a resource's auxiliaries)");
+            if (LwsStorageConfig.AUX_SUFFIXES.stream().anyMatch(lower::endsWith)) {
+                throw Problem.badRequest("a name may not end in " + String.join(", ",
+                        LwsStorageConfig.AUX_SUFFIXES) + " (those name a resource's auxiliaries)");
             }
         }
         // The whole on-disk path must fit the filesystem's limit, with headroom for temp-file names.
@@ -2255,7 +2435,7 @@ public class LwsServlet extends HttpServlet {
 
         // Prefer: set-linkset — the Link headers replace the linkset, atomically with the content.
         // Validated before the upload so a rejected combined update wastes no bytes.
-        Map<String, List<String>> setLinks = setLinksetLinks(req);
+        Map<String, Map<String, List<String>>> setLinks = setLinksetLinks(req, uri);
 
         String bare = MediaTypes.bare(req.getContentType());
         String ext = extOfPath(key);
@@ -2301,7 +2481,7 @@ public class LwsServlet extends HttpServlet {
     }
 
     private PutOutcome commitMirrorPut(Req rq, String uri, String key, HttpServletRequest req,
-            String mt, String ext, ContentStore.Written w, Map<String, List<String>> setLinks) {
+            String mt, String ext, ContentStore.Written w, Map<String, Map<String, List<String>>> setLinks) {
         ResourceRegistry reg = registry();
         Req now = new Req(rq.agent(), engine());
         LwsResource cur = reg.find(uri).orElse(null);
@@ -2409,19 +2589,46 @@ public class LwsServlet extends HttpServlet {
      *
      * <p>Parsed and validated <em>before</em> any content is written, so a rejected combined update
      * costs no upload and stays all-or-nothing: an attempt to set a server-managed relation is 403,
-     * exactly as it is on the linkset resource's own PATCH.
+     * exactly as it is on the linkset resource's own PATCH, and a link that is no link, or links past
+     * what a read's {@code Link} headers can carry, 422. Targets and anchors resolve against the
+     * resource's URI, and a link with an {@code anchor} is anchored there. A {@code type} link names a
+     * declared type, the client's target of {@code type}, which {@link #declareTypes} records.
      */
-    private Map<String, List<String>> setLinksetLinks(HttpServletRequest req) {
+    private Map<String, Map<String, List<String>>> setLinksetLinks(HttpServletRequest req, String uri) {
         if (!prefersSetLinkset(req) || !LwsSettings.get().setLinkset()) {
             return null;
         }
-        Map<String, List<String>> links = new LinkedHashMap<>();
+        Map<String, Map<String, List<String>>> links = new LinkedHashMap<>();
         for (LinkHeader.Parsed p : LinkHeader.parse(req)) {
-            if (LinksetJson.SERVER_MANAGED.contains(p.rel())) {
+            String rel = LinksetJson.relation(p.rel());
+            if (rel == null) {
+                throw Problem.unprocessable(p.rel() + " is not a link relation type (RFC 8288)");
+            }
+            if (LinkHeader.REL_TYPE.equals(rel) && p.anchor() == null) {
+                continue;
+            }
+            if (LinksetJson.SERVER_MANAGED.contains(rel)) {
                 throw Problem.forbidden(
                         "this relation is server-managed and cannot be set: " + p.rel());
             }
-            links.computeIfAbsent(p.rel(), k -> new ArrayList<>()).add(p.target());
+            String anchor;
+            String target;
+            try {
+                java.net.URI base = java.net.URI.create(uri);
+                anchor = p.anchor() == null ? uri : base.resolve(p.anchor()).toString();
+                target = base.resolve(p.target()).toString();
+            } catch (IllegalArgumentException e) {
+                throw Problem.unprocessable("a Link header names no URI reference: " + e.getMessage());
+            }
+            List<String> targets = links.computeIfAbsent(anchor, k -> new LinkedHashMap<>())
+                    .computeIfAbsent(rel, k -> new ArrayList<>());
+            if (!targets.contains(target)) {
+                targets.add(target);
+            }
+        }
+        if (LinkHeader.clientBytes(uri, links, null) > LinkHeader.CLIENT_LINKS_BUDGET) {
+            throw Problem.unprocessable("the Link headers would take the linkset's user-defined links "
+                    + "past " + LinkHeader.CLIENT_LINKS_BUDGET + " bytes, which every read carries");
         }
         // No client links to interpret — treat the preference as not applied rather than wipe the
         // linkset. A header set but stripped by a proxy, or sent without links, must not destroy
@@ -2456,13 +2663,19 @@ public class LwsServlet extends HttpServlet {
      * atomic). PUT replaces the linkset wholesale; PATCH partially updates it — a {@code Link} header
      * can add or replace a relation, though not remove one (that needs a PATCH of the linkset itself).
      */
-    private void applySetLinkset(String uri, Map<String, List<String>> links, boolean patch) {
+    private void applySetLinkset(String uri, Map<String, Map<String, List<String>>> links, boolean patch) {
         if (patch) {
-            Map<String, List<String>> merged = LinksetStore.read(store, uri);
-            merged.putAll(links);
-            LinksetStore.replace(store, uri, merged);
+            Map<String, Map<String, List<String>>> merged = new LinkedHashMap<>(LinksetStore.readAll(store, uri));
+            links.forEach((anchor, rels) -> merged.computeIfAbsent(anchor, k -> new LinkedHashMap<>())
+                    .putAll(rels));
+            if (LinkHeader.clientBytes(uri, merged, registry().declaredTypes(uri))
+                    > LinkHeader.CLIENT_LINKS_BUDGET) {
+                throw Problem.unprocessable("the Link headers would take the linkset's user-defined "
+                        + "links past " + LinkHeader.CLIENT_LINKS_BUDGET + " bytes, which every read carries");
+            }
+            LinksetStore.replaceAll(store, uri, merged);
         } else {
-            LinksetStore.replace(store, uri, links);
+            LinksetStore.replaceAll(store, uri, links);
         }
     }
 
@@ -2470,6 +2683,10 @@ public class LwsServlet extends HttpServlet {
             throws IOException {
         if (t.kind() == Target.Kind.ACR) {
             putAcr(rq, t, req, resp);
+            return;
+        }
+        if (t.kind() == Target.Kind.AUX_DESCRIPTION) {
+            putAuxDescription(rq, t, req, resp);
             return;
         }
         if (t.kind() != Target.Kind.RESOURCE) {
@@ -2497,7 +2714,7 @@ public class LwsServlet extends HttpServlet {
 
         // Prefer: set-linkset — the Link headers replace the linkset, atomically with the content
         // below. Validated here, before the upload, so a rejected combined update wastes no bytes.
-        Map<String, List<String>> setLinks = setLinksetLinks(req);
+        Map<String, Map<String, List<String>>> setLinks = setLinksetLinks(req, t.uri());
 
         // A resource first created without a usable extension (no Slug) gets one now, from the
         // media type, so a PUT is a second chance at enrichment. If it already had one, keep it —
@@ -2621,7 +2838,7 @@ public class LwsServlet extends HttpServlet {
 
         // Prefer: set-linkset — the Link headers partially update the linkset, atomically with the
         // content patch. Validated up front so a rejected combined update costs no work.
-        Map<String, List<String>> setLinks = setLinksetLinks(req);
+        Map<String, Map<String, List<String>>> setLinks = setLinksetLinks(req, t.uri());
 
         // Read, patch and re-serialize OUTSIDE any transaction. TDB2 has a single writer that
         // every write in this module — both storages — serializes on, so blob I/O and JSON
@@ -3173,6 +3390,8 @@ public class LwsServlet extends HttpServlet {
             case TYPE_SEARCH -> ALLOW_SEARCH;
             case LINKSET -> "OPTIONS, HEAD, GET, PATCH";
             case ACR -> "OPTIONS, HEAD, GET, PUT";
+            // Its lifetime is its primary resource's, so it is replaced, never deleted on its own.
+            case AUX_DESCRIPTION -> "OPTIONS, HEAD, GET, PUT";
             case SUBSCRIPTIONS -> "OPTIONS, HEAD, GET, POST";
             case SUBSCRIPTION -> "OPTIONS, HEAD, GET, DELETE";
             case ACCESS_REQUESTS, ACCESS_GRANTS -> "OPTIONS, HEAD, GET, POST";
@@ -3493,9 +3712,33 @@ public class LwsServlet extends HttpServlet {
     }
 
     private void addCommonHeaders(HttpServletResponse resp, LwsResource r) {
+        addCommonHeaders(resp, r, null);
+    }
+
+    /**
+     * The headers every response about a resource carries, and its links: with {@code links}, every
+     * link of its linkset, as a read must carry them (lws10-core, Metadata: "All responses MUST include
+     * all the links described in the associated linkset resource, as HTTP Link headers"), the
+     * client's included, and a link anchored elsewhere with its {@code anchor}; without, its
+     * server-managed links but its declared types, as a write's response carries them. The storage
+     * link is the one exception: every GET and HEAD carries it already ({@link #addStorageLink}).
+     */
+    private void addCommonHeaders(HttpServletResponse resp, LwsResource r, Linkset links) {
         agentSpecific(resp);
         addPatchHeader(resp, r);
         resp.setHeader("Want-Content-Digest", DigestFields.WANT);
+        if (links != null) {
+            links.own().forEach((rel, targets) -> {
+                if (!LWS.REL_STORAGE.equals(rel)) {
+                    String type = LinksetJson.targetType(rel);
+                    targets.forEach(target -> addLink(resp, LinkHeader.value(target, rel, null, type)));
+                }
+            });
+            links.others().forEach((anchor, rels) -> rels.forEach((rel, targets) -> targets.forEach(
+                    target -> addLink(resp, LinkHeader.value(target, rel, anchor, null)))));
+            addValidators(resp, r);
+            return;
+        }
         resp.addHeader("Link", LinkHeader.link(
                 r.isContainer() ? LWS.Container.getURI() : LWS.DataResource.getURI(),
                 LinkHeader.REL_TYPE));
@@ -3503,17 +3746,30 @@ public class LwsServlet extends HttpServlet {
                 LinkHeader.REL_LINKSET, MediaTypes.LINKSET_JSON));
         resp.addHeader("Link", LinkHeader.link(r.uri() + LwsStorageConfig.ACR_SUFFIX,
                 LinkHeader.REL_ACL));
+        resp.addHeader("Link", LinkHeader.link(r.uri() + LwsStorageConfig.DESCRIPTION_SUFFIX,
+                LinkHeader.REL_DESCRIBEDBY, MediaTypes.TURTLE));
 
         // Every non-root resource advertises its parent. In the flat storage this is
         // the only way to find it.
         if (r.parent() != null) {
             resp.addHeader("Link", LinkHeader.link(r.parent(), LinkHeader.REL_UP));
         }
+        addValidators(resp, r);
+    }
+
+    private static void addValidators(HttpServletResponse resp, LwsResource r) {
         if (r.etag() != null) {
             resp.setHeader("ETag", r.etag());
         }
         if (r.modified() != null) {
             resp.setHeader("Last-Modified", Preconditions.httpDate(r.modified()));
+        }
+    }
+
+    /** A {@code Link} header value, unless it is {@code null}: a stored link that is no URI is not sent. */
+    private static void addLink(HttpServletResponse resp, String value) {
+        if (value != null) {
+            resp.addHeader("Link", value);
         }
     }
 

@@ -445,7 +445,7 @@ class MoveServletTest {
         // "Such a server SHOULD respond to subsequent requests on the previous identifiers of the
         // resource and of its auxiliary resources with 301 Moved Permanently" -- to an agent that may
         // read it where it is now.
-        for (String suffix : List.of("", ".meta", ".acr")) {
+        for (String suffix : List.of("", ".meta", ".acr", ".desc")) {
             for (String method : List.of("GET", "HEAD")) {
                 Res old = send(method, moved + suffix, owner("/tree"), Map.of(), null);
                 assertEquals(301, old.status(), method + " " + suffix);

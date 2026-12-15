@@ -200,10 +200,11 @@ public final class LwsRdf {
 
     /**
      * The LWS vocabulary's JSON-LD context: the file the Working Group's CI builds from
-     * {@code lws10-vocab/vocabulary.yml}, as published on 30 November 2026 after w3c/lws-protocol
-     * 81768d3, unmodified (sha256
-     * {@code e9cbd524866c0434cea8249681cb498a0b162809946b8bb25117dd7bcc8ac9e0}; it scopes
-     * {@code format} and {@code size} inside {@code representations}, #277) — the copy the
+     * {@code lws10-vocab/vocabulary.yml}, as published on 14 December 2026 after w3c/lws-protocol
+     * dee55cc, unmodified (sha256
+     * {@code 440c26e5b6d8734289459dbbaebaa3378fe37af036c0d1aa4b13c281003fa0fb}; it scopes
+     * {@code format} and {@code size} inside {@code representations}, #277, and since #323 defines
+     * {@code ExposedMetadata}, with its {@code properties}) — the copy the
      * Touchstone harness judges the LWS profile with, and the one the Working Group checks its tabbed
      * examples with. Replace it byte for byte when the vocabulary changes: a hand-edited copy would let
      * this storage's RDF and a client's reading of the same lws+json disagree.

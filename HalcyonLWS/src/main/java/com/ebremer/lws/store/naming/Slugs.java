@@ -56,8 +56,7 @@ public final class Slugs {
      * would answer 201 with a Location, the resource would be counted in {@code totalItems}
      * and would hold a blob, and it could never afterwards be read, updated or deleted.
      */
-    private static final List<String> AUX_SUFFIXES =
-            List.of(LwsStorageConfig.LINKSET_SUFFIX, LwsStorageConfig.ACR_SUFFIX);
+    private static final List<String> AUX_SUFFIXES = LwsStorageConfig.AUX_SUFFIXES;
 
     private static final int MAX_LENGTH = 128;
 

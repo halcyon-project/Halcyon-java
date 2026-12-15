@@ -368,6 +368,7 @@ public final class MoveHandler {
             case RESOURCE -> "";
             case LINKSET -> LwsStorageConfig.LINKSET_SUFFIX;
             case ACR -> LwsStorageConfig.ACR_SUFFIX;
+            case AUX_DESCRIPTION -> LwsStorageConfig.DESCRIPTION_SUFFIX;
             default -> null;
         };
         if (suffix == null) {

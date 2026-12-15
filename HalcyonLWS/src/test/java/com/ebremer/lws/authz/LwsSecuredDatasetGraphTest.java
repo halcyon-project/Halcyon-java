@@ -35,6 +35,8 @@ class LwsSecuredDatasetGraphTest {
 
     private static final String R1 = "https://host/W3Clws/readable";
     private static final String R2 = "https://host/W3Clws/forbidden";
+    private static final String DESCRIPTION =
+            com.ebremer.lws.store.DescriptionStore.graphUri(R1);
 
     /** Allows Read on the given graph URIs; the principal is inert. */
     private static SecurityEvaluator allowing(Set<String> readable) {
@@ -72,7 +74,7 @@ class LwsSecuredDatasetGraphTest {
         DatasetGraph dsg = DatasetGraphFactory.createTxnMem();
         dsg.executeWrite(() -> {
             for (String g : List.of(R1, R2, LWSX.SYSTEM_GRAPH, LWSX.ACP_GRAPH, LWSX.ODRL_GRAPH,
-                    LWSX.SUBSCRIPTION_GRAPH, LWSX.KEYS_GRAPH, LWSX.SHARING_GRAPH)) {
+                    LWSX.SUBSCRIPTION_GRAPH, LWSX.KEYS_GRAPH, LWSX.SHARING_GRAPH, DESCRIPTION)) {
                 Node gn = NodeFactory.createURI(g);
                 dsg.add(gn, gn, NodeFactory.createURI("urn:test:p"),
                         NodeFactory.createLiteralString("secret-or-not"));
@@ -90,7 +92,7 @@ class LwsSecuredDatasetGraphTest {
     @Test
     void internalGraphsAreInvisibleEvenToAnAllowEverythingEvaluator() {
         Set<String> everything = Set.of(R1, R2, LWSX.SYSTEM_GRAPH, LWSX.ACP_GRAPH, LWSX.ODRL_GRAPH,
-                LWSX.SUBSCRIPTION_GRAPH, LWSX.KEYS_GRAPH, LWSX.SHARING_GRAPH);
+                LWSX.SUBSCRIPTION_GRAPH, LWSX.KEYS_GRAPH, LWSX.SHARING_GRAPH, DESCRIPTION);
         DatasetGraph raw = rawStore();
         LwsSecuredDatasetGraph view =
                 new LwsSecuredDatasetGraph(raw, allowing(everything));
@@ -99,8 +101,9 @@ class LwsSecuredDatasetGraphTest {
             Set<String> listed = graphUris(view.listGraphNodes());
             assertTrue(listed.contains(R1));
             assertTrue(listed.contains(R2));
+            // A description resource is read through its own URI, never through a query view.
             for (String hidden : List.of(LWSX.SYSTEM_GRAPH, LWSX.ACP_GRAPH, LWSX.ODRL_GRAPH,
-                    LWSX.SUBSCRIPTION_GRAPH, LWSX.KEYS_GRAPH, LWSX.SHARING_GRAPH)) {
+                    LWSX.SUBSCRIPTION_GRAPH, LWSX.KEYS_GRAPH, LWSX.SHARING_GRAPH, DESCRIPTION)) {
                 assertFalse(listed.contains(hidden), hidden + " must never be listed");
                 assertFalse(view.containsGraph(NodeFactory.createURI(hidden)));
                 assertTrue(view.getGraph(NodeFactory.createURI(hidden)).isEmpty(),

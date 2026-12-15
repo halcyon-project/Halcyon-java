@@ -70,6 +70,9 @@ class NegotiationTest {
         assertEquals("application/ld+json; profile=\"" + PROFILE + "\"", ld.contentType());
 
         for (Negotiation.Syntax s : Negotiation.Syntax.values()) {
+            if (s == Negotiation.Syntax.JSON_LD) {
+                continue;   // a description resource's only; a container's JSON-LD is its JSON, above
+            }
             Negotiation.Variant v = container(s.mediaType() + ";profile=\"" + PROFILE + "\"");
             assertVariant(s.mediaType(), true, v);
             assertEquals(s, v.syntax());
@@ -161,6 +164,28 @@ class NegotiationTest {
         assertVariant(MediaTypes.N_TRIPLES, false, Negotiation.document("application/n-triples"));
     }
 
+    /**
+     * w3c/lws-protocol#323: an auxiliary description resource "MUST be available as text/turtle", and
+     * MAY be in other media types. Turtle is the default; its RDF is in no profile.
+     */
+    @Test
+    void aDescriptionResourceIsTurtleUnlessAnotherSyntaxIsAskedFor() {
+        for (String accept : new String[] {null, "", "*/*", "text/*", "text/turtle",
+                "text/html, */*;q=0.1", "application/n-triples;q=0.5, text/turtle"}) {
+            assertEquals(Negotiation.Syntax.TURTLE, Negotiation.description(accept).syntax(), accept);
+        }
+        assertVariant(MediaTypes.N_TRIPLES, false, Negotiation.description("application/n-triples"));
+        assertVariant(MediaTypes.LD_JSON, false, Negotiation.description("application/ld+json"));
+        assertEquals(Negotiation.Syntax.JSON_LD,
+                Negotiation.description("application/ld+json, text/turtle;q=0.5").syntax());
+        assertNotAcceptable(() -> Negotiation.description("application/json"));
+        assertNotAcceptable(() -> Negotiation.description("text/turtle;profile=\"" + PROFILE + "\""));
+        assertNotAcceptable(() -> Negotiation.description("text/turtle;q=0"));
+        String tag = "\"d3\"";
+        assertEquals("\"d3-nt\"", Negotiation.description("application/n-triples").tag(tag));
+        assertEquals("\"d3-jsonld\"", Negotiation.description("application/ld+json").tag(tag));
+    }
+
     /** lws10-index: "a request that omits Accept or admits that media type never results in 406". */
     @Test
     void anIncompatibleAcceptIsNotAcceptable() {
@@ -182,7 +207,9 @@ class NegotiationTest {
         assertEquals("\"abc-ttl\"", container("text/turtle;profile=\"" + PROFILE + "\"").tag(json));
         Set<String> tags = new HashSet<>();
         tags.add(json);
+        // JSON-LD as an RDF syntax is a description resource's only: a container's JSON-LD is its JSON.
         Arrays.stream(Negotiation.Syntax.values())
+                .filter(s -> s != Negotiation.Syntax.JSON_LD)
                 .forEach(s -> assertTrue(tags.add(container(s.mediaType()).tag(json)), s.toString()));
         assertNotEquals(json, container("application/trig").tag(json));
         assertNull(container("text/turtle").tag(null));

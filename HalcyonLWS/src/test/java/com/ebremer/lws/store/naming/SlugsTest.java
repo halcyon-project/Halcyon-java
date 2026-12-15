@@ -53,13 +53,14 @@ class SlugsTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"report.meta", "x.acr", "notes.meta", "a.b.meta", "deep.name.acr",
-            "REPORT.META", "x.Acr"})
+            "REPORT.META", "x.Acr", "notes.desc", "scan.svs.DESC"})
     void cannotEndInAnAuxiliarySuffix(String slug) {
         String s = Slugs.sanitize(slug);
         assertNotNull(s);
         String lower = s.toLowerCase(Locale.ROOT);
         assertFalse(lower.endsWith(".meta"), () -> "ends in .meta: " + s);
         assertFalse(lower.endsWith(".acr"), () -> "ends in .acr: " + s);
+        assertFalse(lower.endsWith(".desc"), () -> "ends in .desc: " + s);
     }
 
     @Test
@@ -68,6 +69,7 @@ class SlugsTest {
         // is preserved so a client can still recognise the name it asked for.
         assertEquals("report.meta_", Slugs.sanitize("report.meta"));
         assertEquals("x.acr_", Slugs.sanitize("x.acr"));
+        assertEquals("notes.desc_", Slugs.sanitize("notes.desc"));
     }
 
     // --- C2: Windows device names (whole-name collisions) -------------------

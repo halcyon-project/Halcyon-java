@@ -52,6 +52,7 @@ class MirrorAuxiliaryNamesTest {
         drop("brca/scan.txt", "the slide");
         drop("brca/scan.txt.meta", "scan.txt https://example.org/source/scan.txt");
         drop("brca/scan.txt.acr", "not an access control resource");
+        drop("brca/scan.txt.desc", "<scan.txt> a <https://example.org/NotADescription> .");
         drop("report.meta", "a root-level file named like a linkset");
         drop(".description", "not the storage description");
         drop(".iiif", "not the IIIF endpoint");
@@ -78,7 +79,7 @@ class MirrorAuxiliaryNamesTest {
     void filesNamedLikeAuxiliaryResourcesOrEndpointsAreNotAdopted() {
         reconciler().reconcile();
 
-        for (String rel : List.of("brca/scan.txt.meta", "brca/scan.txt.acr", "report.meta",
+        for (String rel : List.of("brca/scan.txt.meta", "brca/scan.txt.acr", "brca/scan.txt.desc", "report.meta",
                 ".description", ".iiif", ".notifications/subscriptions/abc")) {
             assertFalse(registered(ROOT + rel), rel + " must not be adopted");
             assertTrue(Files.isRegularFile(disk.resolve(rel)), rel + " stays on disk, untouched");
