@@ -31,6 +31,12 @@ public final class LinkHeader {
     /** The resource's ACP access control resource. */
     public static final String REL_ACL = "acl";
 
+    /**
+     * The resource's auxiliary description resource (lws10-core, Metadata, w3c/lws-protocol#323,
+     * whose text spells it {@code decribedBy}; the registered relation is {@code describedby}).
+     */
+    public static final String REL_DESCRIBEDBY = "describedby";
+
     public static final String REL_FIRST = "first";
     public static final String REL_PREV = "prev";
     public static final String REL_NEXT = "next";

@@ -133,6 +133,12 @@ public final class LWSX {
      */
     public static final Property linksetVersion = prop("linksetVersion");
 
+    /** Entity tag for the resource's auxiliary description resource, versioned like the linkset. */
+    public static final Property descriptionEtag = prop("descriptionEtag");
+
+    /** Version counter behind {@link #descriptionEtag}. */
+    public static final Property descriptionVersion = prop("descriptionVersion");
+
     /**
      * Monotonic counter bumped on every membership change of a container, so its
      * ETag necessarily changes whenever {@code items} or {@code totalItems} does.

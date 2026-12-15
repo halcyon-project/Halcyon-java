@@ -238,10 +238,12 @@ public final class SearchService {
                         declared.add(t.asResource().getURI());
                     }
                 }
-            } else {
+            } else if (!com.ebremer.lws.json.LinksetJson.SERVER_MANAGED.contains(key)) {
                 // A descriptive link relation. An unindexed relation and a value that matches
                 // nothing both yield no results here — and the spec requires the two to be
-                // indistinguishable, so no error is raised either way.
+                // indistinguishable, so no error is raised either way. A server-managed relation is
+                // not descriptive (and describedby, a client's until w3c/lws-protocol#323, may still
+                // be stored from then), so it is unindexed, and matches nothing.
                 Model links = store.raw().getNamedModel(LinksetStore.graphUri(uri));
                 var p = LinksetStore.predicateFor(key);
                 for (RDFNode t : links.listObjectsOfProperty(subject, p).toList()) {

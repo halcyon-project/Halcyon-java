@@ -36,11 +36,13 @@ public final class LinksetJson {
      *
      * <p>The storage relation is among them: lws10-core lists the storage link as metadata a
      * server must make discoverable, and letting a client rewrite it in the linkset would let
-     * a resource claim to belong to a storage it does not.
+     * a resource claim to belong to a storage it does not. So is {@code describedby}, since
+     * w3c/lws-protocol#323 a read-only link whose target is the resource's auxiliary description
+     * resource; it was a client's relation before.
      */
     public static final List<String> SERVER_MANAGED =
             List.of("up", "linkset", "type", "acl", "first", "prev", "next", "last",
-                    com.ebremer.lws.vocab.LWS.REL_STORAGE);
+                    com.ebremer.lws.vocab.LWS.REL_STORAGE, "describedby");
 
     /**
      * Build a linkset document.

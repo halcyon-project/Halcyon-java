@@ -64,10 +64,14 @@ public final class LinksetStore {
         for (StmtIterator it = g.listStatements(s, null, (org.apache.jena.rdf.model.RDFNode) null);
                 it.hasNext();) {
             Statement st = it.next();
-            if (!st.getObject().isURIResource()) {
+            String rel = relFor(st.getPredicate().getURI());
+            // A relation the server has since taken over (describedby, w3c/lws-protocol#323) may still
+            // be stored from when it was a client's: the server's own link is the one that counts.
+            if (!st.getObject().isURIResource()
+                    || com.ebremer.lws.json.LinksetJson.SERVER_MANAGED.contains(rel)) {
                 continue;
             }
-            out.computeIfAbsent(relFor(st.getPredicate().getURI()), k -> new ArrayList<>())
+            out.computeIfAbsent(rel, k -> new ArrayList<>())
                     .add(st.getObject().asResource().getURI());
         }
         out.values().forEach(java.util.Collections::sort);

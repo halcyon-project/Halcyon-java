@@ -69,6 +69,7 @@ class MirrorMoveTest {
     private static final String BOB = "https://bob.example/#me";
     private static final String PERSON = "https://schema.org/Person";
     private static final String LICENSE = "https://creativecommons.org/licenses/by/4.0/";
+    private static final String DCT_TITLE = "http://purl.org/dc/terms/title";
 
     private Path dir;
     private Path disk;
@@ -124,6 +125,11 @@ class MirrorMoveTest {
         store.write(() -> {
             new ResourceRegistry(store, cfg).replaceDeclaredTypes(FILE, List.of(PERSON));
             LinksetStore.replace(store, FILE, Map.of("license", List.of(LICENSE)));
+            Model described = ModelFactory.createDefaultModel();
+            described.add(described.createResource(FILE), described.createProperty(DCT_TITLE), "travels");
+            described.add(described.createResource(FILE + "#part"), described.createProperty(DCT_TITLE), "with it");
+            described.add(described.createResource(LICENSE), described.createProperty(DCT_TITLE), "left alone");
+            DescriptionStore.replace(store, FILE, described);
             // Bob may read a.txt and inner.txt by their own ACRs, nothing else.
             AcrStore.replace(store, FILE, readerAcr(FILE, BOB));
             AcrStore.replace(store, INNER, readerAcr(INNER, BOB));
@@ -415,6 +421,15 @@ class MirrorMoveTest {
             assertEquals(Map.of("license", List.of(LICENSE)), LinksetStore.read(store, now),
                     "its links, anchored at the new URI");
             assertTrue(store.raw().getNamedModel(FILE + LwsStorageConfig.LINKSET_SUFFIX).isEmpty());
+            Model described = DescriptionStore.read(store, now);
+            var title = described.createProperty(DCT_TITLE);
+            assertTrue(described.contains(described.createResource(now), title, "travels"),
+                    "its description, about it at its new URI: " + described);
+            assertTrue(described.contains(described.createResource(now + "#part"), title, "with it"));
+            assertTrue(described.contains(described.createResource(LICENSE), title, "left alone"),
+                    "IRIs that are not the resource's are as the client wrote them");
+            assertEquals(3, described.size());
+            assertTrue(DescriptionStore.read(store, FILE).isEmpty(), "no description left at the old URI");
             assertTrue(AcrStore.read(store, FILE).isEmpty(), "no ACR left at the old URI");
             Model acr = AcrStore.read(store, now);
             assertTrue(acr.contains(acr.createResource(now + ".acr"), ACP.resource,

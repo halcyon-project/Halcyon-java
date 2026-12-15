@@ -122,12 +122,12 @@ class LinksetJsonTest {
         Map<String, List<String>> links = LinksetJson.userLinks(read("{\"linkset\": ["
                 + "{\"anchor\": \"" + R + "\", \"up\": [{\"href\": \"" + STORAGE + "notes/\"}],"
                 + " \"license\": [{\"href\": \"https://example.org/cc-by\", \"title\": \"kept as href\"}]},"
-                + "{\"anchor\": \"" + R + "\", \"describedby\": [{\"href\": \"https://example.org/shape\"}],"
+                + "{\"anchor\": \"" + R + "\", \"cite-as\": [{\"href\": \"https://example.org/shape\"}],"
                 + " \"license\": [{\"href\": \"https://example.org/cc-by\"}], \"author\": []}]}"), R, server, rejected);
 
         assertEquals(List.of(), rejected);
         assertEquals(Map.of("license", List.of("https://example.org/cc-by"),
-                "describedby", List.of("https://example.org/shape")), links);
+                "cite-as", List.of("https://example.org/shape")), links);
     }
 
     @Test

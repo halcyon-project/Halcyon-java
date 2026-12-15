@@ -63,7 +63,13 @@ public final class Negotiation {
         /** The document's RDF is one graph, written as the default graph. */
         N_QUADS(MediaTypes.N_QUADS, RDFFormat.NQUADS, "nq"),
         /** The document's RDF is one graph, written as the default graph. */
-        TRIG(MediaTypes.TRIG, RDFFormat.TRIG_PRETTY, "trig");
+        TRIG(MediaTypes.TRIG, RDFFormat.TRIG_PRETTY, "trig"),
+        /**
+         * RDF written as JSON-LD by the RDF writer, in no profile. Offered only for an auxiliary
+         * description resource ({@link #description}), whose RDF is arbitrary: an LWS document's
+         * JSON-LD is the document itself, compacted with the LWS context, and never this.
+         */
+        JSON_LD(MediaTypes.LD_JSON, RDFFormat.JSONLD11_PRETTY, "jsonld");
 
         private final String mediaType;
         private final RDFFormat format;
@@ -166,6 +172,39 @@ public final class Negotiation {
      */
     public static Variant document(String accept) {
         return select(accept, false);
+    }
+
+    /** A description resource's representations, in the server's order: Turtle, which lws10-core requires, first. */
+    private static final List<Syntax> DESCRIPTION_SYNTAXES =
+            List.of(Syntax.TURTLE, Syntax.N_TRIPLES, Syntax.JSON_LD);
+
+    /**
+     * The representation of an auxiliary description resource for {@code accept}: its RDF as Turtle
+     * (lws10-core: it "MUST be available as {@code text/turtle}, and MAY be available in other media
+     * types via content-negotiation"), N-Triples or JSON-LD, chosen as for every other document here,
+     * and in no profile: its RDF is whatever a client wrote, so a range naming one matches nothing.
+     * No {@code Accept} gets Turtle.
+     *
+     * @throws Problem 406 when {@code accept} matches none of them
+     */
+    public static Variant description(String accept) {
+        Syntax best = accept == null || accept.isBlank() ? Syntax.TURTLE : null;
+        if (best == null) {
+            List<Range> ranges = parse(accept);
+            double bestQ = 0.0;
+            for (Syntax syntax : DESCRIPTION_SYNTAXES) {
+                double q = match(syntax.mediaType(), ranges, false).q();
+                if (q > bestQ) {
+                    best = syntax;
+                    bestQ = q;
+                }
+            }
+        }
+        if (best == null) {
+            throw Problem.notAcceptable("a description resource is available as " + MediaTypes.TURTLE
+                    + ", " + MediaTypes.N_TRIPLES + " or " + MediaTypes.LD_JSON + ", in no profile");
+        }
+        return new Variant(best.mediaType(), best, false);
     }
 
     private static Variant select(String accept, boolean inLwsProfile) {

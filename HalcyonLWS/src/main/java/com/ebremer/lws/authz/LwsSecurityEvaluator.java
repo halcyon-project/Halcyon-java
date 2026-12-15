@@ -66,6 +66,11 @@ public final class LwsSecurityEvaluator implements SecurityEvaluator {
         if (LWSX.INTERNAL_GRAPHS.contains(uri)) {
             return false;
         }
+        // Nor are the description graphs, which are named for no resource: an auxiliary resource is
+        // read through its own URI, where it is authorized as its primary resource is.
+        if (uri.startsWith(com.ebremer.lws.store.DescriptionStore.GRAPH_PREFIX)) {
+            return false;
+        }
         return engine.allows(agent, uri, Operation.READ);
     }
 

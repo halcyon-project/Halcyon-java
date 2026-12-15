@@ -337,7 +337,8 @@ public final class ResourceRegistry {
      * container, and the {@link LWSX#storageKey} becomes {@code keys}' entry), its named graph — whose
      * name is the URI, the identity jena-permissions authorizes on — with the URI, any fragment of it
      * and any other renamed URI it names (a container's {@code items}, a stored document's own
-     * metadata) rewritten, its linkset, re-anchored with its links as written, and the {@code items}
+     * metadata) rewritten, its linkset, re-anchored with its links as written, its description, with
+     * the resource's own IRI rewritten wherever it appears, and the {@code items}
      * entry of a container that is not itself renamed. Links a client wrote that point at a renamed
      * URI are left as written, like any other reference a client made: a previous URI answers
      * {@code 301}.
@@ -367,6 +368,10 @@ public final class ResourceRegistry {
             moveGraph(from, to, renamed, true);
             moveGraph(from + LwsStorageConfig.LINKSET_SUFFIX, to + LwsStorageConfig.LINKSET_SUFFIX,
                     java.util.Map.of(from, to), false);
+            // The description is about the resource, so the resource's own IRI follows it wherever it
+            // appears; other IRIs a client wrote there are left as written, like its link targets.
+            moveGraph(DescriptionStore.graphUri(from), DescriptionStore.graphUri(to),
+                    java.util.Map.of(from, to), true);
 
             String parent = uriOf(sys, t, LWSX.parent);
             if (parent != null && !renamedTo.contains(parent)) {
@@ -516,8 +521,9 @@ public final class ResourceRegistry {
         // Its previous URIs, if it was moved, lead nowhere now.
         MoveRecords.forgetTo(sys, uri);
         ds().removeNamedModel(uri);
-        // The linkset's lifetime is bound to the resource it describes.
+        // The linkset's and the description's lifetimes are bound to the resource they describe.
         ds().removeNamedModel(uri + LwsStorageConfig.LINKSET_SUFFIX);
+        ds().removeNamedModel(DescriptionStore.graphUri(uri));
 
         if (parent != null) {
             touchAncestors(parent);

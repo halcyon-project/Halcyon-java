@@ -27,7 +27,8 @@ class NamesOwnResourceTest {
     /** Paths under the mount, a container's without its trailing slash. */
     private static final List<String> PATHS = List.of(
             "scan.svs", "brca/scan.svs", "brca/scan.svs.meta", "brca/scan.svs.acr", "report.meta",
-            "x.acr", "metadata", "x.meta.txt", "x.acr_", "a.metal",
+            "x.acr", "metadata", "x.meta.txt", "x.acr_", "a.metal", "brca/scan.svs.desc", "notes.desc",
+            "x.desc.txt", "x.desc_", "a.descent",
             ".description", "sub/.description", ".types/index", ".types/search", ".types",
             ".types/other", ".notifications/subscriptions", ".notifications/subscriptions/abc",
             ".notifications/subscriptions/abc/def", ".notifications", ".access/requests",
@@ -48,6 +49,19 @@ class NamesOwnResourceTest {
             assertEquals(Target.resolve(CFG, request("/" + rel + "/")).kind() == Target.Kind.RESOURCE,
                     LwsStorageConfig.namesOwnResource(rel, true), "directory " + rel);
         }
+    }
+
+    /** w3c/lws-protocol#323: every resource's auxiliary description resource, at {@code {resource}.desc}. */
+    @Test
+    void aSidecarNamedLikeADescriptionIsNotItsOwnResource() {
+        Target t = Target.resolve(CFG, request("/brca/scan.svs.desc"));
+        assertEquals(Target.Kind.AUX_DESCRIPTION, t.kind());
+        assertEquals("https://beak.example/images/tcga/brca/scan.svs", t.uri());
+        assertEquals("https://beak.example/images/tcga/brca/scan.svs.desc", t.descriptionUri());
+        assertFalse(LwsStorageConfig.namesOwnResource("brca/scan.svs.desc", false));
+        Target root = Target.resolve(CFG, request("/.desc"));
+        assertEquals(Target.Kind.AUX_DESCRIPTION, root.kind(), "the storage root has one too");
+        assertEquals(CFG.storageRootUri(), root.uri());
     }
 
     @Test

@@ -39,6 +39,11 @@ public record Target(Kind kind, String uri, String subId) {
         LINKSET,
         /** A resource's ACP access control resource. {@link #uri} is the resource it controls. */
         ACR,
+        /**
+         * A resource's auxiliary description resource (lws10-core, Metadata): the RDF clients attach
+         * to it, reached by {@code describedby}. {@link #uri} is the resource it describes.
+         */
+        AUX_DESCRIPTION,
         /** An ordinary container or data resource. */
         RESOURCE
     }
@@ -112,6 +117,10 @@ public record Target(Kind kind, String uri, String subId) {
             String primary = uri.substring(0, uri.length() - LwsStorageConfig.ACR_SUFFIX.length());
             return new Target(Kind.ACR, primary, null);
         }
+        if (rel.endsWith(LwsStorageConfig.DESCRIPTION_SUFFIX)) {
+            String primary = uri.substring(0, uri.length() - LwsStorageConfig.DESCRIPTION_SUFFIX.length());
+            return new Target(Kind.AUX_DESCRIPTION, primary, null);
+        }
 
         return new Target(Kind.RESOURCE, uri, null);
     }
@@ -124,5 +133,10 @@ public record Target(Kind kind, String uri, String subId) {
     /** The access control resource URI of the resource this target names. */
     public String acrUri() {
         return uri + LwsStorageConfig.ACR_SUFFIX;
+    }
+
+    /** The auxiliary description resource URI of the resource this target names. */
+    public String descriptionUri() {
+        return uri + LwsStorageConfig.DESCRIPTION_SUFFIX;
     }
 }

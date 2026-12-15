@@ -72,7 +72,8 @@ public final class LwsSecuredDatasetGraph extends DatasetGraphReadOnly
         if (g == null || !g.isURI()) {
             return false;
         }
-        if (HIDDEN.contains(g.getURI())) {
+        if (HIDDEN.contains(g.getURI())
+                || g.getURI().startsWith(com.ebremer.lws.store.DescriptionStore.GRAPH_PREFIX)) {
             return false;
         }
         return evaluator.evaluate(principal, SecurityEvaluator.Action.Read, g);

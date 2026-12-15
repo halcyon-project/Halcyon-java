@@ -28,6 +28,7 @@ import com.ebremer.lws.search.Cursor;
 import com.ebremer.lws.search.LwsQuery;
 import com.ebremer.lws.search.SearchService;
 import com.ebremer.lws.store.ContentStore;
+import com.ebremer.lws.store.DescriptionStore;
 import com.ebremer.lws.store.LinksetStore;
 import com.ebremer.lws.store.LwsResource;
 import com.ebremer.lws.store.LwsStore;
@@ -119,6 +120,12 @@ public class LwsServlet extends HttpServlet {
 
     /** Cap on an inbound patch. A patch names only what changes, so it is small. */
     private static final int MAX_PATCH_BYTES = 1 << 20;
+
+    /**
+     * Cap on an inbound auxiliary description resource. It is metadata about one resource, not a
+     * dataset: a parser guard, as for the ACR, a little roomier.
+     */
+    private static final int MAX_DESCRIPTION_BYTES = 4 << 20;
 
     /**
      * The largest resource a patch will be applied to.
@@ -481,6 +488,7 @@ public class LwsServlet extends HttpServlet {
             links.put(LinkHeader.REL_UP, List.of(r.parent()));
         }
         links.put(LinkHeader.REL_ACL, List.of(r.uri() + LwsStorageConfig.ACR_SUFFIX));
+        links.put(LinkHeader.REL_DESCRIBEDBY, List.of(r.uri() + LwsStorageConfig.DESCRIPTION_SUFFIX));
         return links;
     }
 
@@ -636,6 +644,96 @@ public class LwsServlet extends HttpServlet {
         resp.setCharacterEncoding(StandardCharsets.UTF_8.name());
         resp.setContentLength(bytes.length);
         resp.getOutputStream().write(bytes);
+    }
+
+    // --- Auxiliary description resource (lws10-core, Metadata) ---------------
+
+    /**
+     * A resource's auxiliary description resource: the RDF clients attach to it (w3c/lws-protocol#323).
+     *
+     * <p>Every container and data resource has one, empty until a client writes it, and its linkset
+     * reaches it by {@code describedby}. It is read with Read on the resource it describes, as the
+     * linkset is: it is that resource's metadata. Served as Turtle, which lws10-core requires, or as
+     * N-Triples or JSON-LD to a client that asks ({@link Negotiation#description}), each with its own
+     * entity tag, as a container's syntaxes have.
+     */
+    private void getAuxDescription(Req rq, Target t, HttpServletRequest req, HttpServletResponse resp,
+            boolean body) throws IOException {
+        record View(Model graph, String etag) {
+        }
+        View v = store.read(() -> {
+            demandOn(rq, known(rq, t.uri()), Operation.READ);
+            return new View(DescriptionStore.read(store, t.uri()), DescriptionStore.etag(store, t.uri()));
+        });
+        Negotiation.Variant variant = Negotiation.description(req.getHeader("Accept"));
+        String etag = variant.syntax() == Negotiation.Syntax.TURTLE ? v.etag() : variant.tag(v.etag());
+
+        agentSpecific(resp);
+        resp.setHeader("ETag", etag);
+        resp.setHeader("Allow", allowFor(t.kind(), null));
+        resp.addHeader("Link", LinkHeader.link(t.uri(), "describes"));
+
+        // After authorization, never before, as for the linkset and the ACR.
+        if (Preconditions.isNotModified(req, etag, null)) {
+            resp.addHeader("Vary", "Accept");
+            resp.setStatus(HttpServletResponse.SC_NOT_MODIFIED);
+            return;
+        }
+        sendBytes(req, resp, LwsRdf.write(v.graph(), variant.syntax().format()), variant, body);
+    }
+
+    /**
+     * Replace a resource's auxiliary description resource with the RDF in the request: Turtle, or
+     * N-Triples, which is Turtle's subset. Modify on the resource it describes is demanded, as for its
+     * linkset.
+     *
+     * <p>Relative IRIs resolve against the description resource's own URI, the request target, so
+     * {@code <list.txt>} written to {@code …/list.txt.desc} names the resource it describes. JSON-LD is
+     * not taken: reading it could dereference any remote context a client names, from inside this
+     * server, and Turtle is the one format lws10-core requires. An empty body empties the description;
+     * the resource keeps one either way, since its lifetime is the resource's.
+     *
+     * <p>A precondition is optional, as on every write lws10-core defines, and compared inside the
+     * write transaction against the entity tag of the representation a GET with this request's
+     * {@code Accept} would select (RFC 9110 &sect;13.1.1): Turtle's, unless the client asks for another.
+     */
+    private void putAuxDescription(Req rq, Target t, HttpServletRequest req, HttpServletResponse resp)
+            throws IOException {
+        String ct = MediaTypes.bare(req.getContentType());
+        Lang lang = MediaTypes.TURTLE.equals(ct) ? Lang.TURTLE
+                : MediaTypes.N_TRIPLES.equals(ct) ? Lang.NTRIPLES : null;
+        if (lang == null) {
+            throw Problem.unsupportedMediaType("a description resource is written as "
+                    + MediaTypes.TURTLE + " or " + MediaTypes.N_TRIPLES);
+        }
+        byte[] raw = readBounded(req.getInputStream(), MAX_DESCRIPTION_BYTES);
+        DigestFields.verify(req.getHeader("Content-Digest"), raw);
+        Model graph = ModelFactory.createDefaultModel();
+        try {
+            org.apache.jena.riot.RDFParser.create()
+                    .source(new java.io.ByteArrayInputStream(raw))
+                    .lang(lang)
+                    .base(t.descriptionUri())
+                    .parse(graph);
+        } catch (RuntimeException e) {
+            throw Problem.badRequest("could not parse the description as " + ct + ": " + e.getMessage());
+        }
+        Negotiation.Variant selected;
+        try {
+            selected = Negotiation.description(req.getHeader("Accept"));
+        } catch (Problem notAcceptable) {
+            selected = Negotiation.description(null);
+        }
+        Negotiation.Variant variant = selected;
+        String etag = store.write(() -> {
+            demandOn(rq, known(rq, t.uri()), Operation.MODIFY);
+            String current = DescriptionStore.etag(store, t.uri());
+            Preconditions.evaluate(req, variant.syntax() == Negotiation.Syntax.TURTLE
+                    ? current : variant.tag(current));
+            return DescriptionStore.replace(store, t.uri(), graph);
+        });
+        resp.setHeader("ETag", etag);
+        resp.setStatus(HttpServletResponse.SC_NO_CONTENT);
     }
 
     /**
@@ -849,6 +947,7 @@ public class LwsServlet extends HttpServlet {
             }
             case ACR -> getAcr(rq, t, req, resp, body);
             case LINKSET -> getLinkset(rq, t, req, resp, body);
+            case AUX_DESCRIPTION -> getAuxDescription(rq, t, req, resp, body);
             // Only the subscriber may see their own subscription. It carries their inbox --
             // the webhook delivery target -- and their topic URIs, which disclose that those
             // resources exist. A stranger is refused exactly as they are refused a resource
@@ -2138,10 +2237,9 @@ public class LwsServlet extends HttpServlet {
                 throw Problem.badRequest("'" + seg + "' is a reserved device name");
             }
             String lower = seg.toLowerCase(java.util.Locale.ROOT);
-            if (lower.endsWith(LwsStorageConfig.LINKSET_SUFFIX)
-                    || lower.endsWith(LwsStorageConfig.ACR_SUFFIX)) {
-                throw Problem.badRequest("a name may not end in " + LwsStorageConfig.LINKSET_SUFFIX
-                        + " or " + LwsStorageConfig.ACR_SUFFIX + " (those name a resource's auxiliaries)");
+            if (LwsStorageConfig.AUX_SUFFIXES.stream().anyMatch(lower::endsWith)) {
+                throw Problem.badRequest("a name may not end in " + String.join(", ",
+                        LwsStorageConfig.AUX_SUFFIXES) + " (those name a resource's auxiliaries)");
             }
         }
         // The whole on-disk path must fit the filesystem's limit, with headroom for temp-file names.
@@ -2470,6 +2568,10 @@ public class LwsServlet extends HttpServlet {
             throws IOException {
         if (t.kind() == Target.Kind.ACR) {
             putAcr(rq, t, req, resp);
+            return;
+        }
+        if (t.kind() == Target.Kind.AUX_DESCRIPTION) {
+            putAuxDescription(rq, t, req, resp);
             return;
         }
         if (t.kind() != Target.Kind.RESOURCE) {
@@ -3173,6 +3275,8 @@ public class LwsServlet extends HttpServlet {
             case TYPE_SEARCH -> ALLOW_SEARCH;
             case LINKSET -> "OPTIONS, HEAD, GET, PATCH";
             case ACR -> "OPTIONS, HEAD, GET, PUT";
+            // Its lifetime is its primary resource's, so it is replaced, never deleted on its own.
+            case AUX_DESCRIPTION -> "OPTIONS, HEAD, GET, PUT";
             case SUBSCRIPTIONS -> "OPTIONS, HEAD, GET, POST";
             case SUBSCRIPTION -> "OPTIONS, HEAD, GET, DELETE";
             case ACCESS_REQUESTS, ACCESS_GRANTS -> "OPTIONS, HEAD, GET, POST";
@@ -3503,6 +3607,8 @@ public class LwsServlet extends HttpServlet {
                 LinkHeader.REL_LINKSET, MediaTypes.LINKSET_JSON));
         resp.addHeader("Link", LinkHeader.link(r.uri() + LwsStorageConfig.ACR_SUFFIX,
                 LinkHeader.REL_ACL));
+        resp.addHeader("Link", LinkHeader.link(r.uri() + LwsStorageConfig.DESCRIPTION_SUFFIX,
+                LinkHeader.REL_DESCRIBEDBY, MediaTypes.TURTLE));
 
         // Every non-root resource advertises its parent. In the flat storage this is
         // the only way to find it.
