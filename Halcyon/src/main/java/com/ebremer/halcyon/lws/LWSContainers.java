@@ -1418,16 +1418,12 @@ public class LWSContainers extends BasePage {
                 message = "Pick at least one action to request.";
                 return;
             }
-            JsonObject doc = Json.createObjectBuilder()
-                    .add("@context", "https://www.w3.org/ns/activitystreams")
-                    .add("type", "AccessRequest")
-                    .add("access", Json.createArrayBuilder().add(Json.createObjectBuilder()
-                            .add("action", actions)
-                            .add("assignee", cidUrl)
-                            .add("target", Json.createObjectBuilder()
-                                    .add("value", Json.createArrayBuilder().add(uri)))))
-                    .build();
-            LwsClient.Result r = client().post(endpoint, null, "application/ld+json; profile=\"https://www.w3.org/ns/lws/v1\"",
+            // An ODRL Request of the LWS ODRL access profile (w3c/lws-protocol#324), as the MCP
+            // lws_request_access tool files it.
+            JsonObject doc = com.ebremer.lws.client.AccessRequests.request(storageRoot, cidUrl, uri,
+                    actions.build().getValuesAs(jakarta.json.JsonString.class).stream()
+                            .map(jakarta.json.JsonString::getString).toList());
+            LwsClient.Result r = client().post(endpoint, null, com.ebremer.lws.client.AccessRequests.MEDIA_TYPE,
                     doc.toString().getBytes(StandardCharsets.UTF_8), false);
             message = r.status() == 201
                     ? "Request recorded" + (r.location() != null ? " as " + r.location() : "")

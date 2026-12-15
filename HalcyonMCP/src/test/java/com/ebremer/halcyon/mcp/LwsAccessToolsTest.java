@@ -45,18 +45,24 @@ class LwsAccessToolsTest {
 
     @Test
     void accessRequestPayloadHasTheExpectedShape() {
-        JsonObject doc = parse(LwsAccessTools.accessRequestJson(
+        JsonObject doc = parse(LwsAccessTools.accessRequestJson("https://s/",
                 "https://localhost:8888/user/alice#me",
                 "https://s/c/secret.ttl",
                 new LinkedHashSet<>(java.util.List.of("read", "modify"))));
-        assertEquals("AccessRequest", doc.getString("type"));
-        assertEquals("https://www.w3.org/ns/activitystreams", doc.getString("@context"));
-        JsonObject access = doc.getJsonArray("access").getJsonObject(0);
-        assertEquals("https://localhost:8888/user/alice#me", access.getString("assignee"));
-        assertEquals("read", access.getJsonArray("action").getString(0));
-        assertEquals("modify", access.getJsonArray("action").getString(1));
-        assertEquals("https://s/c/secret.ttl",
-                access.getJsonObject("target").getJsonArray("value").getString(0),
+        // lws10-access and the LWS ODRL access profile since w3c/lws-protocol#324 (15 December 2026).
+        assertEquals("AccessRequest", doc.getJsonArray("type").getString(0));
+        assertEquals(java.util.List.of("https://www.w3.org/ns/lws/v1", "https://www.w3.org/ns/lws/odrl/v1"),
+                doc.getJsonArray("@context").getValuesAs(jakarta.json.JsonString.class).stream()
+                        .map(jakarta.json.JsonString::getString).toList(), "both contexts");
+        assertEquals("https://s/", doc.getString("storage"), "the storage is REQUIRED");
+        JsonObject policy = doc.getJsonArray("access").getJsonObject(0);
+        assertEquals("Request", policy.getJsonArray("type").getString(0));
+        assertEquals("https://www.w3.org/TR/lws10-odrl-profile/", policy.getString("profile"));
+        JsonObject permission = policy.getJsonArray("permission").getJsonObject(0);
+        assertEquals("https://localhost:8888/user/alice#me", permission.getString("assignee"));
+        assertEquals("read", permission.getJsonArray("action").getString(0));
+        assertEquals("modify", permission.getJsonArray("action").getString(1));
+        assertEquals("https://s/c/secret.ttl", permission.getString("target"),
                 "the target must be the requested resource");
     }
 }

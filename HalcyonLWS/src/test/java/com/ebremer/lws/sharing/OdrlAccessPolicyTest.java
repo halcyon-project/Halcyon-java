@@ -330,6 +330,14 @@ class OdrlAccessPolicyTest {
 
         // --- Requests ------------------------------------------------------------------
 
+        /** The request Halcyon's own clients file (the Storage UI, the MCP lws_request_access tool) is one the service takes. */
+        @Test
+        void theRequestHalcyonsClientsFileIsTaken() {
+            AgentContext bob = new AgentContext(BOB, BOBS_CLIENT, null, List.of());
+            JsonObject doc = com.ebremer.lws.client.AccessRequests.request(ROOT, BOB, DATA, List.of("read", "modify"));
+            assertTrue(sharing.createRequest(bob, doc).startsWith(cfg.accessRequestsUri() + "/"));
+        }
+
         @Test
         void anAgentRequestsAccessForItself() {
             AgentContext bob = new AgentContext(BOB, BOBS_CLIENT, null, List.of());
