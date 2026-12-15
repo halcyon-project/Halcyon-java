@@ -133,7 +133,9 @@ public final class LwsRdf {
             Map.entry("constraint", ODRL + "constraint"),
             Map.entry("leftOperand", ODRL + "leftOperand"),
             Map.entry("operator", ODRL + "operator"),
-            Map.entry("rightOperand", ODRL + "rightOperand"));
+            Map.entry("rightOperand", ODRL + "rightOperand"),
+            Map.entry("source", ODRL + "source"),
+            Map.entry("refinement", ODRL + "refinement"));
 
     /** {@code type} value -> class IRI. A short value not here, and not already an IRI, falls back to lws:. */
     private static final Map<String, String> TYPES = Map.ofEntries(
@@ -156,6 +158,10 @@ public final class LwsRdf {
             Map.entry("AccessGrant", LWS.NS + "AccessGrant"),
             Map.entry("AccessRequest", LWS.NS + "AccessRequest"),
             Map.entry("AccessPolicy", LWS.NS + "AccessPolicy"),
+            // The ODRL access profile's policies and targets (#324).
+            Map.entry("Request", ODRL + "Request"),
+            Map.entry("Agreement", ODRL + "Agreement"),
+            Map.entry("AssetCollection", ODRL + "AssetCollection"),
             Map.entry("JsonWebKey", SEC + "JsonWebKey"),
             Map.entry("Multikey", SEC + "Multikey"),
             Map.entry("Announce", AS.NS + "Announce"));

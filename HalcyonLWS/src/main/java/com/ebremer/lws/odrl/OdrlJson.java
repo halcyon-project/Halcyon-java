@@ -27,7 +27,7 @@ import java.util.Set;
  * {
  *   "@context": ["https://www.w3.org/ns/lws/v1", "https://www.w3.org/ns/lws/odrl/v1"],
  *   "type": ["Set"],
- *   "id": "https://storage.example/projects/.acr",
+ *   "uid": "https://storage.example/projects/.acr",
  *   "profile": "https://www.w3.org/TR/lws10-odrl-profile/",
  *   "permission": [{
  *     "action": ["read", "create"],
@@ -72,6 +72,19 @@ public final class OdrlJson {
      * @throws Problem 400 for a document that is not a policy, 422 for one this storage cannot enforce
      */
     public static Odrl.Policy read(JsonObject doc, String defaultUid) {
+        Odrl.Policy policy = parse(doc, defaultUid);
+        OdrlProfile.validate(policy);
+        return policy;
+    }
+
+    /**
+     * The policy a document describes, expanded to atomic rules, its JSON checked but not its class:
+     * an access request's {@code Request} is read this way, and held to the profile's terms by
+     * {@link OdrlProfile#validateTerms}.
+     *
+     * @throws Problem 400 for a document that is not a policy, 422 for a term this storage does not know
+     */
+    public static Odrl.Policy parse(JsonObject doc, String defaultUid) {
         checkKeys(doc, POLICY_KEYS, "a policy");
         String uid = firstString(doc, "id", "@id", "uid");
         if (uid == null) {
@@ -111,9 +124,7 @@ public final class OdrlJson {
         rules(doc.get("permission"), Odrl.Kind.PERMISSION, defaults, rules);
         rules(doc.get("prohibition"), Odrl.Kind.PROHIBITION, defaults, rules);
 
-        Odrl.Policy policy = new Odrl.Policy(uid, types, profile, conflict, rules);
-        OdrlProfile.validate(policy);
-        return policy;
+        return new Odrl.Policy(uid, types, profile, conflict, rules);
     }
 
     private record Defaults(Set<String> actions, List<String> assignees, String assigner,
@@ -347,11 +358,16 @@ public final class OdrlJson {
 
     // --- Writing -----------------------------------------------------------
 
-    /** The policy as the profile's JSON, terms compacted, with the two contexts it requires. */
+    /**
+     * The policy as the profile's JSON, terms compacted, with the two contexts it requires. Its
+     * identifier is written {@code uid}, as the profile writes it since w3c/lws-protocol#324 ("Use ODRL
+     * conventions for id/uid references"); both contexts map {@code uid} and {@code id} to {@code @id},
+     * and {@code id} is still read.
+     */
     public static JsonObject write(Odrl.Policy p) {
         JsonObjectBuilder b = Json.createObjectBuilder()
                 .add("@context", Json.createArrayBuilder().add(LWS.CONTEXT).add(ODRL.LWS_ODRL_CONTEXT))
-                .add("id", p.uid());
+                .add("uid", p.uid());
         JsonArrayBuilder types = Json.createArrayBuilder();
         p.types().stream().map(t -> OdrlProfile.compact(OdrlProfile.POLICY_TYPES, t)).sorted().forEach(types::add);
         b.add("type", types);

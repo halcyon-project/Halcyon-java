@@ -151,11 +151,16 @@ public final class LWS {
     public static final String PREFER_LINK_RELATIONS = NS + "PreferLinkRelations";
 
     /**
-     * The access profile this storage advertises on its sharing services: the ODRL access
-     * profile, which lws10-odrl-profile defines for the access requests and grants of
-     * lws10-access (core's, until w3c/lws-protocol#310). Its URI did not change.
+     * The access profile this storage advertises on its sharing services: the LWS ODRL access
+     * profile, which lws10-odrl-profile defines for the access requests and grants of lws10-access,
+     * identified since w3c/lws-protocol#324 (15 December 2026) by its own URL, which a server
+     * supporting it "SHOULD include ... in the conformsTo property of its access request and access
+     * grant service descriptions". Until then it was {@link #EARLIER_ACCESS_PROFILE}.
      */
-    public static final String ACCESS_PROFILE = NS + "AccessProfile";
+    public static final String ACCESS_PROFILE = ODRL.LWS_PROFILE;
+
+    /** The access profile's identifier until #324, a term the vocabulary no longer defines. */
+    public static final String EARLIER_ACCESS_PROFILE = NS + "AccessProfile";
 
     private LWS() {
     }

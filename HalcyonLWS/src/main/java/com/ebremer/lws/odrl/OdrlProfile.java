@@ -200,6 +200,18 @@ public final class OdrlProfile {
                                     ? "an Offer proposes access and grants none"
                                     : "this one is " + p.types()));
         }
+        validateTerms(p);
+    }
+
+    /**
+     * Refuse a policy whose terms fall outside the profile, whatever its class: another profile, a
+     * conflict strategy, action, party, operand or operator this storage does not recognize. What
+     * {@link #validate} asks of every policy it enforces, and what an access request — an ODRL
+     * {@code Request}, which grants nothing — is held to as well.
+     *
+     * @throws Problem 422 naming what falls outside it
+     */
+    public static void validateTerms(Odrl.Policy p) {
         if (p.profile() != null && !ODRL.LWS_PROFILE.equals(p.profile())) {
             throw Problem.unprocessable("this storage enforces policies of the LWS ODRL access profile ("
                     + ODRL.LWS_PROFILE + "), not of " + p.profile());

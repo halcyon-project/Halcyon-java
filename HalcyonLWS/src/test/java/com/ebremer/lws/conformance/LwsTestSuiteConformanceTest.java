@@ -1239,6 +1239,83 @@ class LwsTestSuiteConformanceTest {
         }
     }
 
+    // --- Access requests and grants in the ODRL access profile (#324) ----------
+
+    private static final String ODRL_PROFILE = "https://www.w3.org/TR/lws10-odrl-profile/";
+    private static final String ODRL_CONTEXT = "https://www.w3.org/ns/lws/odrl/v1";
+
+    /**
+     * lws10-odrl-profile since w3c/lws-protocol#324 (15 December 2026): "A server that supports this
+     * profile SHOULD include the same URI in the conformsTo property of its access request and access
+     * grant service descriptions", the profile's URL.
+     */
+    @Test
+    void theSharingServicesConformToTheOdrlAccessProfile() throws Exception {
+        JsonObject description = send("GET", "/alice/", null, Map.of("Accept", CID), null).json();
+        int found = 0;
+        for (JsonValue v : description.getJsonArray("service")) {
+            JsonObject service = v.asJsonObject();
+            String type = service.get("type").toString();
+            if (type.contains("AccessRequestService") || type.contains("AccessGrantService")) {
+                assertEquals(List.of(ODRL_PROFILE), strings(service.getJsonArray("conformsTo")), type);
+                found++;
+            }
+        }
+        assertEquals(2, found);
+    }
+
+    /**
+     * An access grant whose access item is an ODRL {@code Agreement} of the profile, as lws10-access's
+     * example has it since #324, posted to the grant service: it installs what it grants — read on an
+     * asset collection, the container and what is within it — which the assignee then exercises with
+     * an access token, and revoking it removes that again. The assignee's own request is an ODRL
+     * {@code Request} in the same shape.
+     */
+    @Test
+    void anOdrlAgreementGrantsWhatItSaysUntilItIsRevoked() throws Exception {
+        givenContainer("/alice/shared/", false);
+        givenDataResource("/alice/shared/note.txt", SHOPPING_LIST, false);
+        String bobId = "https://id.example/bob";
+        Instant now = Instant.now();
+        String bob = accessToken(bobId, now, now.plusSeconds(300));
+        String asJsonLd = "application/ld+json; profile=\"https://www.w3.org/ns/lws/v1\"";
+
+        String request = "{\"@context\": [\"https://www.w3.org/ns/lws/v1\", \"" + ODRL_CONTEXT + "\"],"
+                + "\"type\": [\"AccessRequest\"], \"storage\": \"" + STORAGE + "\","
+                + "\"access\": [{\"type\": [\"Request\"], \"uid\": \"https://access.example/request/1#policy\","
+                + " \"profile\": \"" + ODRL_PROFILE + "\", \"permission\": [{\"action\": [\"read\"],"
+                + " \"assignee\": \"" + bobId + "\", \"target\": {\"type\": \"AssetCollection\","
+                + " \"source\": \"" + SITE + "/alice/shared/\"}}]}]}";
+        Res asked = send("POST", "/alice/.access/requests", bob, Map.of("Content-Type", asJsonLd),
+                request.getBytes(StandardCharsets.UTF_8));
+        assertEquals(201, asked.status(), asked.text());
+        assertEquals(404, send("GET", "/alice/shared/note.txt", bob, Map.of(), null).status(),
+                "a request grants nothing");
+
+        String grant = request.replace("AccessRequest", "AccessGrant").replace("[\"Request\"]", "[\"Agreement\"]")
+                .replace("\"action\": [\"read\"],", "\"action\": [\"read\"], \"assigner\": \"" + ALICE + "\",");
+        Res granted = send("POST", "/alice/.access/grants", owner(), Map.of("Content-Type", asJsonLd),
+                grant.getBytes(StandardCharsets.UTF_8));
+        assertEquals(201, granted.status(), granted.text());
+        assertEquals(200, send("GET", "/alice/shared/", bob, Map.of("Accept", LWS_JSON), null).status());
+        assertEquals(200, send("GET", "/alice/shared/note.txt", bob, Map.of(), null).status());
+        assertEquals(404, send("GET", "/alice/", bob, Map.of("Accept", LWS_JSON), null).status(),
+                "nothing outside the collection: not even the storage root that holds it");
+
+        Res record = send("GET", local(granted.location()), bob, Map.of("Accept", LWS_JSON), null);
+        assertEquals(200, record.status(), "the assignee may read the grant made out to it: " + record.text());
+        assertEquals("Agreement", record.json().getJsonArray("access").getJsonObject(0)
+                .getJsonArray("type").getString(0));
+
+        assertEquals(400, send("POST", "/alice/.access/grants", owner(), Map.of("Content-Type", asJsonLd),
+                grant.replace("\"assigner\": \"" + ALICE + "\",", "").getBytes(StandardCharsets.UTF_8)).status(),
+                "an Agreement's permissions name their assigner");
+
+        assertEquals(204, send("DELETE", local(granted.location()), owner(), Map.of(), null).status());
+        assertEquals(404, send("GET", "/alice/shared/note.txt", bob, Map.of(), null).status(),
+                "revoked, it grants nothing");
+    }
+
     /**
      * Not a suite entry: what Touchstone's {@code linkset-patch-merge} sent before the 5 October
      * draft made JSON Patch the required format. JSON Merge Patch is still accepted, and a merge
@@ -1498,7 +1575,7 @@ class LwsTestSuiteConformanceTest {
         Res json = send("GET", "/alice/odrl.txt.acr", owner(), Map.of("Accept", "application/ld+json"), null);
         assertEquals(200, json.status(), json.text());
         assertTrue(json.header("Content-Type").orElseThrow().startsWith("application/ld+json"));
-        assertEquals(uri + ".acr", json.json().getString("id"));
+        assertEquals(uri + ".acr", json.json().getString("uid"), "the profile's identifier, since #324");
         assertEquals("https://www.w3.org/TR/lws10-odrl-profile/", json.json().getString("profile"));
 
         Res ttl = send("GET", "/alice/odrl.txt.acr", owner(), Map.of("Accept", "text/turtle"), null);
