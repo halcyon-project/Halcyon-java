@@ -95,8 +95,8 @@
                             <winShortcutPrompt>true</winShortcutPrompt>
                             <winDirChooser>true</winDirChooser>
                             <winConsole>true</winConsole>
-                            <winHelpUrl>https://github.com/halcyon-project/Halcyon</winHelpUrl>
-                            <winUpdateUrl>https://github.com/halcyon-project/Halcyon</winUpdateUrl>
+                            <winHelpUrl>https://github.com/halcyon-project/Halcyon-java</winHelpUrl>
+                            <winUpdateUrl>https://github.com/halcyon-project/Halcyon-java</winUpdateUrl>
                             <type>MSI</type>
                         </configuration>
                     </execution>
