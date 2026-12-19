@@ -20,6 +20,10 @@ Content-Type: application/ld+json; profile="https://www.w3.org/ns/lws/v1"
 }
 ```
 
+The endpoint is the `serviceEndpoint` of the storage description's `NotificationService`, whose
+`subscriptionType` lists `WebhookSubscription` and whose `conformsTo` names the webhook suite,
+`https://www.w3.org/TR/lws10-notifications-webhook/` (since w3c/lws-protocol#317, 18 December 2026).
+
 - `type` must be `"WebhookSubscription"` (else `400`).
 - `inbox` is required — the absolute URL the storage will `POST` notifications to (else `400`).
 - `topic` is a non-empty array of resource URIs to watch (each must be a URI, else `400`). A change to a

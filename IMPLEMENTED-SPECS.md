@@ -75,6 +75,11 @@ subset — e.g. read-only, one profile, or client-of) · ○ vocabulary / refere
 > request names the requested URI and the token is audience-restricted to its realm (#325); and the
 > access profile became an ODRL profile, each access request's or grant's item an ODRL `Request` or
 > `Agreement` (#324), now read, enforced and filed in that shape._
+>
+> _Revised 2026-12-19: brought to the specifications of 18 December 2026 (`w3c/lws-protocol` @ `e72696c`,
+> core `WD-lws10-core-20261218`), whose one change, #317, has each service of the storage description name
+> the specifications it implements in `conformsTo`: lws10-core on the `StorageRoot` (a MUST), and the
+> specification that defines it on every other service._
 
 ---
 
@@ -85,14 +90,14 @@ lws10-notifications-webhook"*); the `Halcyon` web app is an LWS *client* (the St
 `com.ebremer.halcyon.lws.*`).
 
 The LWS drafts are unofficial proposals and they move. The revision the code follows —
-[`w3c/lws-protocol`](https://github.com/w3c/lws-protocol) @ `c7e94f0`, **15 December 2026** — together
+[`w3c/lws-protocol`](https://github.com/w3c/lws-protocol) @ `e72696c`, **18 December 2026** — together
 with every deliberate divergence from it, and how the
 [LWS 1.0 test suite](https://github.com/lws-contrib/lws-test-suite) fares against it, is recorded in
 [`docs/lws/conformance.md`](docs/lws/conformance.md).
 
 | Specification | Coverage | Module | Notes |
 |---|---|---|---|
-| [LWS 1.0 Core](https://w3c.github.io/lws-protocol/lws10-core/) | ● | HalcyonLWS | Data resources & containers; `GET`/`HEAD`/`OPTIONS`/`POST`/`PUT`/`PATCH`/`DELETE`/`QUERY`; content negotiation; conditional requests; byte ranges; keyset pagination; the storage description as a CID document; Metadata (#323): linksets (`.meta`, every link also a `Link` header of a read, links anchored anywhere, the client's `type` targets) and auxiliary description resources (`.desc`, Turtle); access-control resources (`.acr`); the `lws#storage` discovery link. The optional `ExposedMetadata` capability is not offered. `LwsServlet`, `capability/*`, `store/DescriptionStore`. |
+| [LWS 1.0 Core](https://w3c.github.io/lws-protocol/lws10-core/) | ● | HalcyonLWS | Data resources & containers; `GET`/`HEAD`/`OPTIONS`/`POST`/`PUT`/`PATCH`/`DELETE`/`QUERY`; content negotiation; conditional requests; byte ranges; keyset pagination; the storage description as a CID document, each service naming the specifications it implements in `conformsTo` (#317); Metadata (#323): linksets (`.meta`, every link also a `Link` header of a read, links anchored anywhere, the client's `type` targets) and auxiliary description resources (`.desc`, Turtle); access-control resources (`.acr`); the `lws#storage` discovery link. The optional `ExposedMetadata` capability is not offered. `LwsServlet`, `capability/*`, `store/DescriptionStore`. |
 | **[LWS OAuth Profile](https://w3c.github.io/lws-protocol/lws10-oauth/) — the authorization framework** (core's until 23 November 2026) | ● | HalcyonLWS | An embedded OAuth 2.0 authorization server: RFC 8414 metadata at `/.well-known/lws-configuration`, RFC 8693 token exchange, RFC 9068 `at+jwt` access tokens audience-restricted to the realm of the requested resource (its storage), and storage-side validation (`aud` includes the realm). Discovery by RFC 9728: every `401` carries `realm` (#325) and `resource_metadata`, and the `lws#storage` link, and each storage serves its protected resource metadata (`as_uri` kept behind `:LWSLegacyChallenge`); the token request names the requested URI, mapped to its realm. `oauth/*`, `auth/AccessTokenValidator`, `auth/BearerTokenValidator`. |
 | [LWS 1.0 Notifications (webhook)](https://w3c.github.io/lws-protocol/lws10-notifications-webhook/) | ● | HalcyonLWS | Webhook subscriptions with signed delivery (RFC 9421), `keyid` a resolvable `{storage}#{thumbprint}` URL; the notification data model itself is lws10-core. `notify/Notifications`, `notify/HttpMessageSignatures`. |
 | [LWS 1.0 Search and Type Index](https://w3c.github.io/lws-protocol/lws10-index/) | ● | HalcyonLWS | Type Index (`GET`) + Type Search over the HTTP `QUERY` method only, authorization-filtered by construction; page links carry a sealed filter. |
