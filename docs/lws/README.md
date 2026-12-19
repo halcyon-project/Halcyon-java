@@ -80,6 +80,8 @@ a file into the folder and it appears as a resource within a second or two. See
 - An embedded OAuth 2.0 authorization server: RFC 8414 metadata at
   `/.well-known/lws-configuration`, RFC 8693 token exchange, RFC 9068 `at+jwt` access tokens; each
   storage's RFC 9728 protected resource metadata, which every `401` points to
+- A storage description in which every service names the specifications it implements (`conformsTo`, since
+  18 December 2026)
 - Webhook notifications signed with RFC 9421
 - Type Index / Type Search (HTTP `QUERY`), authorization-filtered by construction
 - ODRL access requests and grants (`Request`s and `Agreement`s of the LWS ODRL access profile) that

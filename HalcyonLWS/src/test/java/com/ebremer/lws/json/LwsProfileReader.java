@@ -28,8 +28,8 @@ import org.apache.jena.sparql.util.Context;
  *
  * <p>Deliberately independent of the module's own reader ({@link LwsRdf#profileRdf}): the context is
  * the copy in this module's <em>test</em> resources ({@code /touchstone/context/lws-v1.jsonld}, the
- * Working Group's CI build as Touchstone bundles it, now that of 15 December 2026 after
- * w3c/lws-protocol c7e94f0), loaded by a
+ * Working Group's CI build as Touchstone bundles it, now that of 18 December 2026 after
+ * w3c/lws-protocol e72696c), loaded by a
  * loader of its own that fetches nothing. So a test comparing the two catches a server whose bundled
  * context, or whose way of reading it, drifted from what a client is told the RDF is.
  */

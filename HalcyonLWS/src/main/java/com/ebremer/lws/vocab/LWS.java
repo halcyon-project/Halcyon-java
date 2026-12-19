@@ -162,6 +162,33 @@ public final class LWS {
     /** The access profile's identifier until #324, a term the vocabulary no longer defines. */
     public static final String EARLIER_ACCESS_PROFILE = NS + "AccessProfile";
 
+    // --- Specification identifiers -----------------------------------------
+    //
+    // What a service's conformsTo names since w3c/lws-protocol#317 (18 December 2026): "Each URI in a
+    // conformsTo value identifies one version of one specification. A specification published by the
+    // W3C is identified by the URI of its latest version", never the dated URI of a draft, and "a later
+    // version of a specification is identified by a different URI", listed beside the earlier one.
+
+    /**
+     * lws10-core, which a storage description's {@code StorageRoot} service MUST name in
+     * {@code conformsTo} (lws10-core, The Storage Root).
+     */
+    public static final String CORE_SPECIFICATION = "https://www.w3.org/TR/lws10-core/";
+
+    /**
+     * lws10-index, which defines the type index and type search services. That draft states no
+     * identifier of its own; this is lws10-core's rule for a W3C specification applied to it.
+     */
+    public static final String INDEX_SPECIFICATION = "https://www.w3.org/TR/lws10-index/";
+
+    /**
+     * The webhook notification suite, by the URI lws10-notifications-webhook (Specification
+     * Identifier) gives itself, which a {@code NotificationService} supporting
+     * {@code WebhookSubscription} SHOULD name in {@code conformsTo}.
+     */
+    public static final String WEBHOOK_SPECIFICATION =
+            "https://www.w3.org/TR/lws10-notifications-webhook/";
+
     private LWS() {
     }
 }

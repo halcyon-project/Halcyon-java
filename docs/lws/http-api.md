@@ -361,11 +361,15 @@ term of the vocabulary and is not emitted.)
                             "publicKeyJwk": { … } } ],
   "authentication": [ "{root}#<kid>" ],
   "service": [
-    { "type": "StorageRoot",         "serviceEndpoint": "{root}" },
-    { "type": "TypeIndexService",    "serviceEndpoint": "{root}.types/index" },
-    { "type": "TypeSearchService",   "serviceEndpoint": "{root}.types/search" },
+    { "type": "StorageRoot",         "serviceEndpoint": "{root}",
+      "conformsTo": ["https://www.w3.org/TR/lws10-core/"] },
+    { "type": "TypeIndexService",    "serviceEndpoint": "{root}.types/index",
+      "conformsTo": ["https://www.w3.org/TR/lws10-index/"] },
+    { "type": "TypeSearchService",   "serviceEndpoint": "{root}.types/search",
+      "conformsTo": ["https://www.w3.org/TR/lws10-index/"] },
     { "type": "NotificationService", "serviceEndpoint": "{root}.notifications/subscriptions",
-      "subscriptionType": ["WebhookSubscription"] },
+      "subscriptionType": ["WebhookSubscription"],
+      "conformsTo": ["https://www.w3.org/TR/lws10-notifications-webhook/"] },
     { "type": "AccessRequestService","serviceEndpoint": "{root}.access/requests",
       "conformsTo": ["https://www.w3.org/TR/lws10-odrl-profile/"] },
     { "type": "AccessGrantService",  "serviceEndpoint": "{root}.access/grants",
@@ -373,6 +377,14 @@ term of the vocabulary and is not emitted.)
   ]
 }
 ```
+
+Each service's `conformsTo` names the specifications it implements (lws10-core, Specification Versions,
+since #317, 18 December 2026): always an array of URIs, each one version of one specification, a W3C
+specification by the URI of its latest version rather than a dated draft's. The `StorageRoot`'s tells a
+client which version of lws10-core the storage speaks, its `MoveResource` capability included; the access
+services' lists the access profiles they support. A client ignores a URI, a service or a capability type
+it does not recognize. A service the hosting application contributes brings its own: Halcyon's
+`ImageService` names the IIIF Image API 2.0 and its `SparqlService` the SPARQL 1.1 Protocol.
 
 The `MoveResource` capability (lws10-core, since #237) is there when moves are on
 (`:LWSMoveAppliesTo`, by default both kinds): `appliesTo` names the kinds of resource whose `up` link

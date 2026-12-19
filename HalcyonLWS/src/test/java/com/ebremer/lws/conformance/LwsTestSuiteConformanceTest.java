@@ -1239,6 +1239,78 @@ class LwsTestSuiteConformanceTest {
         }
     }
 
+    /**
+     * Not a suite entry: Touchstone's {@code post-to-non-container-405}. A {@code POST} creates in a
+     * container; on a data resource the method is not allowed, whoever asks: {@code 405} with
+     * {@code Allow} to anyone who may know the resource is there, its owner and a mere reader alike,
+     * and nothing of it to anyone who may not. ODRL has no create on a data resource, so a check of
+     * that permission ahead of the resource's kind would refuse even its owner with {@code 403}. On a
+     * container the permission is still what decides.
+     */
+    @Test
+    void aPostToADataResourceIsNotAllowedRatherThanForbidden() throws Exception {
+        givenContainer("/alice/post-target/", true);
+        givenDataResource("/alice/post-target/public.txt", SHOPPING_LIST, true);
+        givenDataResource("/alice/post-target/private.txt", SHOPPING_LIST, false);
+        Instant now = Instant.now();
+        String stranger = accessToken("https://id.example/mallory", now, now.plusSeconds(300));
+        Map<String, String> text = Map.of("Content-Type", "text/plain");
+        byte[] body = "not created".getBytes(StandardCharsets.UTF_8);
+
+        for (String bearer : new String[] {owner(), stranger, null}) {
+            Res r = send("POST", "/alice/post-target/public.txt", bearer, text, body);
+            assertEquals(405, r.status(), r.text());
+            assertEquals("OPTIONS, HEAD, GET, PUT, DELETE", r.header("Allow").orElseThrow());
+        }
+        assertEquals(405, send("POST", "/alice/post-target/private.txt", owner(), text, body).status());
+        assertEquals(404, send("POST", "/alice/post-target/private.txt", stranger, text, body).status());
+        assertEquals(401, send("POST", "/alice/post-target/private.txt", null, text, body).status());
+
+        assertEquals(403, send("POST", "/alice/post-target/", stranger, text, body).status());
+        assertEquals(401, send("POST", "/alice/post-target/", null, text, body).status());
+        assertEquals(2, send("GET", "/alice/post-target/", owner(), Map.of("Accept", LWS_JSON), null)
+                .json().getInt("totalItems"), "nothing was created");
+    }
+
+    /**
+     * Not a suite entry: lws10-core's Specification Versions, since w3c/lws-protocol#317
+     * (18 December 2026), as Touchstone judges it. The {@code StorageRoot}'s {@code conformsTo} "MUST
+     * contain the URI https://www.w3.org/TR/lws10-core/", the version-independent URI and not a dated
+     * draft's; a {@code conformsTo}, on a service or a capability, "MUST be a set of URIs"; every
+     * additional service SHOULD have one; and a {@code NotificationService} that supports
+     * {@code WebhookSubscription} SHOULD name the suite by the URI it defines for itself.
+     */
+    @Test
+    void theStorageDescriptionNamesTheSpecificationsEachServiceImplements() throws Exception {
+        JsonObject description = send("GET", "/alice/", null, Map.of("Accept", CID), null).json();
+
+        for (JsonValue v : description.getJsonArray("service")) {
+            JsonObject service = v.asJsonObject();
+            assertFalse(service.getJsonArray("conformsTo").isEmpty(), service.toString());
+            if (hasType(service, "StorageRoot")) {
+                assertTrue(strings(service.getJsonArray("conformsTo"))
+                        .contains("https://www.w3.org/TR/lws10-core/"), service.toString());
+            }
+            if (hasType(service, "NotificationService")) {
+                assertTrue(strings(service.getJsonArray("subscriptionType"))
+                        .contains("WebhookSubscription"), service.toString());
+                assertTrue(strings(service.getJsonArray("conformsTo"))
+                        .contains("https://www.w3.org/TR/lws10-notifications-webhook/"),
+                        service.toString());
+            }
+        }
+        for (String member : List.of("service", "capability")) {
+            for (JsonValue v : description.getJsonArray(member)) {
+                JsonObject entry = v.asJsonObject();
+                if (entry.containsKey("conformsTo")) {
+                    for (String uri : strings(entry.getJsonArray("conformsTo"))) {
+                        assertTrue(URI.create(uri).isAbsolute(), entry.toString());
+                    }
+                }
+            }
+        }
+    }
+
     // --- Access requests and grants in the ODRL access profile (#324) ----------
 
     private static final String ODRL_PROFILE = "https://www.w3.org/TR/lws10-odrl-profile/";

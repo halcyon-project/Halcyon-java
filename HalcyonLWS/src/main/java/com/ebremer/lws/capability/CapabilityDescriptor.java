@@ -39,7 +39,11 @@ public record CapabilityDescriptor(ServiceEntry service, CapabilityEntry capabil
     /**
      * An entry in the description's {@code service[]} — an endpoint a client calls.
      *
-     * @param conformsTo profile/standard IRIs, or {@code null}/empty for none
+     * @param conformsTo the URIs of the specifications the service implements, or {@code null}/empty
+     *                   for none, which lws10-core advises against: every service beside the
+     *                   {@code StorageRoot} SHOULD name the specifications that define it
+     *                   (w3c/lws-protocol#317). Each is an absolute URI that "identifies one version of
+     *                   one specification", and a service implementing several versions names them all
      * @param note       a human-readable hint, or {@code null}
      */
     public record ServiceEntry(String type, String serviceEndpoint,
