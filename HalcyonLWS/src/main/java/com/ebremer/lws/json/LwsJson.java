@@ -63,6 +63,12 @@ public final class LwsJson {
      * and then the LWS context. And its {@code service} array MUST contain a
      * {@code StorageRoot} entry whose {@code serviceEndpoint} is the storage root container.
      *
+     * <p>Since w3c/lws-protocol#317 (18 December 2026) each service also says which specifications
+     * it implements, in {@code conformsTo}, always an array of URIs: lws10-core on the
+     * {@code StorageRoot} (MUST), and on the others (SHOULD) the specification that defines them. The
+     * storage's own capabilities carry none, which lws10-core reads, for the ones it defines
+     * ({@code MoveResource}), as the version of core the {@code StorageRoot} names.
+     *
      * @param descriptors the installed capabilities' contributions. Each may add a
      *     {@code service} entry, a {@code capability} entry, or both — advertised only when
      *     installed, since a capability entry is a contract, not decoration. The IIIF Image
@@ -76,22 +82,28 @@ public final class LwsJson {
                 // REQUIRED, and first: the entry point to the resource hierarchy.
                 .add(Json.createObjectBuilder()
                         .add("type", "StorageRoot")
-                        .add("serviceEndpoint", cfg.storageRootUri()))
+                        .add("serviceEndpoint", cfg.storageRootUri())
+                        .add("conformsTo", Json.createArrayBuilder().add(LWS.CORE_SPECIFICATION)))
                 .add(Json.createObjectBuilder()
                         .add("type", "TypeIndexService")
-                        .add("serviceEndpoint", cfg.typeIndexUri()))
+                        .add("serviceEndpoint", cfg.typeIndexUri())
+                        .add("conformsTo", Json.createArrayBuilder().add(LWS.INDEX_SPECIFICATION)))
                 .add(Json.createObjectBuilder()
                         .add("type", "TypeSearchService")
-                        .add("serviceEndpoint", cfg.typeSearchUri()))
+                        .add("serviceEndpoint", cfg.typeSearchUri())
+                        .add("conformsTo", Json.createArrayBuilder().add(LWS.INDEX_SPECIFICATION)))
                 .add(Json.createObjectBuilder()
                         .add("type", "NotificationService")
                         .add("serviceEndpoint", cfg.subscriptionsUri())
                         .add("subscriptionType", Json.createArrayBuilder()
-                                .add("WebhookSubscription")))
+                                .add("WebhookSubscription"))
+                        .add("conformsTo", Json.createArrayBuilder().add(LWS.WEBHOOK_SPECIFICATION)))
                 // The DataSharingService (lws10-access §4): ODRL access requests and grants. Both
                 // carry conformsTo for the ODRL access profile, by its URL since #324
                 // (https://www.w3.org/TR/lws10-odrl-profile/) — though this storage will only install
-                // a grant carrying constraints it can actually enforce.
+                // a grant carrying constraints it can actually enforce. The profile alone, as in the
+                // drafts' own examples: lws10-access has conformsTo list "the access profiles
+                // supported at that endpoint", so its own URI there would read as one more profile.
                 .add(Json.createObjectBuilder()
                         .add("type", "AccessRequestService")
                         .add("serviceEndpoint", cfg.accessRequestsUri())

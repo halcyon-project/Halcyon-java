@@ -39,6 +39,13 @@ public final class LwsIiifBridge implements EndpointCapability {
     /** The IIIF Image API protocol IRI (the value info.json carries as {@code "protocol"}). */
     private static final String IIIF_IMAGE_API = "http://iiif.io/api/image";
 
+    /**
+     * The version of the IIIF Image API the engine implements, for the service's {@code conformsTo}:
+     * since w3c/lws-protocol#317 each URI there "identifies one version of one specification", which
+     * the protocol IRI above, the same for every version, does not.
+     */
+    private static final String IIIF_IMAGE_API_2_0 = "https://iiif.io/api/image/2.0/";
+
     private final ImageServer engine = new ImageServer();
     /** (imageUri | content path | entity tag) → the synthetic engine key registered for it. */
     private final ConcurrentHashMap<String, URI> keys = new ConcurrentHashMap<>();
@@ -86,7 +93,7 @@ public final class LwsIiifBridge implements EndpointCapability {
         String endpoint = cfg.iiifUri();
         return CapabilityDescriptor.of(
                 new CapabilityDescriptor.ServiceEntry("ImageService", endpoint,
-                        List.of(IIIF_IMAGE_API), null),
+                        List.of(IIIF_IMAGE_API_2_0), null),
                 new CapabilityDescriptor.CapabilityEntry(IIIF_IMAGE_API, endpoint,
                         "query dialect: ?iiif={imageUri}/{region}/{size}/{rotation}/{quality}.{format}"
                         + " or ?iiif={imageUri}/info.json; {imageUri} must be a data resource of this"
