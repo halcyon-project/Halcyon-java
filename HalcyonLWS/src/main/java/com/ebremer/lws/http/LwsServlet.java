@@ -2041,9 +2041,16 @@ public class LwsServlet extends HttpServlet {
         // that may create but not read, which is the inbox pattern, and exactly what this endpoint
         // exists to serve. Whether THIS resource may be created there — a policy may refine a
         // create by its media type or its types — is settled with the re-check, once it is known.
+        //
+        // Demanded of a container only. A data resource takes no POST from anyone, which is the 405
+        // below and not a matter of permission: ODRL never reports a create on one, so demanding it
+        // here would answer even the owner 403. known() has already hidden the resource from an agent
+        // that may not learn of it.
         LwsResource parent = store.read(() -> {
             LwsResource c = known(rq, t.uri());
-            demandOn(rq, c, Operation.CREATE);
+            if (c.isContainer()) {
+                demandOn(rq, c, Operation.CREATE);
+            }
             return c;
         });
         if (!parent.isContainer()) {
