@@ -155,8 +155,8 @@ and instructions just fall back to defaults).
   until the same extractor is wired onto the stateless provider (one more
   `McpServerCustomizer<WebMvcStatelessServerTransport.Builder>`) — a small,
   known follow-up, not a redesign. Keep the default `STREAMABLE`.
-- **Version pin.** `spring-ai.version` (root pom) is pinned to `2.1.0`, with
-  Spring Boot 4.2.0, which it is built against; take 2.1.x patches freely, but
+- **Version pin.** `spring-ai.version` (root pom) is pinned to `2.1.1`, with
+  Spring Boot 4.2.1, which it is built against; take 2.1.x patches freely, but
   a minor/major gets its own review — the MCP SDK moves quickly. Since 2.1
   Halcyon no longer copies Spring AI's transport bean (it customizes the stock
   one), so the review is about the customizer hook and the SDK's
